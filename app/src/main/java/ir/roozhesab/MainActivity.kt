@@ -37,7 +37,7 @@ class MainActivity : Activity() {
     private val green = Color.rgb(25, 125, 88)
     private val ink = Color.rgb(35, 45, 43)
     private val muted = Color.rgb(115, 125, 121)
-    private val categories = arrayOf("خوراک و رستوران", "حمل‌ونقل", "خرید خانه", "قبوض و خدمات", "درمان", "تفریح", "پوشاک", "آموزش", "کارمزد بانکی", "سایر")
+    private val categories = arrayOf("نیازمند دسته‌بندی", "خوراک و رستوران", "حمل‌ونقل", "خرید خانه", "قبوض و خدمات", "درمان", "تفریح", "پوشاک", "آموزش", "کارمزد بانکی", "سایر")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,6 +74,8 @@ class MainActivity : Activity() {
         action(root, "＋ ثبت هزینه دستی", green) { manualEntry() }
         space(root, 8)
         action(root, "↻ بررسی پیامک‌های امروز", Color.rgb(54, 91, 126)) { scanSms() }
+        space(root, 8)
+        action(root, "▤ گزارش هزینه‌های ماه جاری", Color.rgb(92, 105, 120)) { showMonthlyReport() }
         space(root, 18)
         label(root, "هزینه‌های امروز", 18, ink, true)
         if (todayItems.isEmpty()) label(root, "هنوز هزینه‌ای ثبت نشده است.", 14, muted, false)
@@ -104,7 +106,7 @@ class MainActivity : Activity() {
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val parsed = amount.text.toString().trim().replace(",", "").replace("٬", "").toLongOrNull()
                 if (parsed == null || parsed <= 0 || parsed > Long.MAX_VALUE / 10) { amount.error = "مبلغ معتبر وارد کن"; return@setOnClickListener }
-                val item = Expense(existing?.id ?: 0, parsed, categories[category.selectedItemPosition], note.text.toString().take(120), existing?.day ?: todayStart())
+                val item = Expense(existing?.id ?: 0, parsed, categories[category.selectedItemPosition], note.text.toString().take(120), existing?.day ?: System.currentTimeMillis())
                 if (existing == null) db.insert(item) else db.update(item)
                 d.dismiss(); render()
             }
@@ -114,39 +116,66 @@ class MainActivity : Activity() {
 
     private fun editEntry(item: Expense) = manualEntry(item)
 
+    private data class SmsRow(val id: Long, val address: String, val body: String, val date: Long)
+
     private fun scanSms() {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.READ_SMS), 41); return
         }
         val start = todayStart()
-        val uri = Telephony.Sms.Inbox.CONTENT_URI
-        val projection = arrayOf("_id", "address", "body", "date")
-        val selection = "date >= ?"
-        val args = arrayOf(start.toString())
-        var added = 0; var skipped = 0
+        val rows = mutableListOf<SmsRow>()
+        var added = 0; var skipped = 0; var transfersIgnored = 0
         try {
-            contentResolver.query(uri, projection, selection, args, "date ASC")?.use { c ->
+            contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("_id", "address", "body", "date"), "date >= ?", arrayOf(start.toString()), "date ASC")?.use { c ->
                 val idCol = c.getColumnIndexOrThrow("_id"); val addrCol = c.getColumnIndexOrThrow("address")
                 val bodyCol = c.getColumnIndexOrThrow("body"); val dateCol = c.getColumnIndexOrThrow("date")
                 while (c.moveToNext()) {
-                    val id = c.getLong(idCol); val address = c.getString(addrCol) ?: ""; val body = c.getString(bodyCol) ?: ""; val date = c.getLong(dateCol)
-                    if (body.length > 4096 || address.length > 80 || !isLikelyBankSms(address, body)) { skipped++; continue }
-                    val amount = parseDebit(body)
-                    if (amount == null) { skipped++; continue }
-                    val fingerprint = sha256("$id|$address|$date|$amount")
-                    if (db.hasSms(fingerprint)) { skipped++; continue }
-                    db.insertSmsExpense(Expense(0, amount / 10, "نیازمند دسته‌بندی", "برداشت بانکی", start), fingerprint)
-                    added++
+                    val body = c.getString(bodyCol) ?: ""; val address = c.getString(addrCol) ?: ""
+                    if (body.length <= 4096 && address.length <= 80) rows += SmsRow(c.getLong(idCol), address, body, c.getLong(dateCol)) else skipped++
                 }
             }
+            // Match a separate transfer notice to its debit alert by equal amount and a 3-minute window.
+            val transferNotices = rows.flatMap { row ->
+                if (normalizeDigits(row.body).contains("انتقال به")) parseStandaloneAmounts(row.body).map { it to row.date } else emptyList()
+            }
+            rows.forEach { row ->
+                if (!isLikelyBankSms(row.address, row.body)) { skipped++; return@forEach }
+                val amount = parseDebit(row.body)
+                if (amount == null) { skipped++; return@forEach }
+                val isTransfer = transferNotices.any { (noticeAmount, noticeDate) -> noticeAmount == amount && kotlin.math.abs(noticeDate - row.date) <= 3 * 60 * 1000 }
+                if (isTransfer) { transfersIgnored++; return@forEach }
+                if (amount % 10L != 0L || amount / 10L <= 0L) { skipped++; return@forEach }
+                val fingerprint = sha256("${row.id}|${row.address}|${row.date}|$amount")
+                if (db.hasSms(fingerprint)) { skipped++; return@forEach }
+                db.insertSmsExpense(Expense(0, amount / 10, "نیازمند دسته‌بندی", "برداشت بانکی", row.date), fingerprint)
+                added++
+            }
             AlertDialog.Builder(this).setTitle("بررسی پیامک‌ها تمام شد")
-                .setMessage("$added برداشت جدید ثبت شد.\n$skipped پیامک تکراری، نامرتبط یا غیرقابل تشخیص کنار گذاشته شد.\n\nهشدار: مبلغ پیامک بانکی باید از نظر ریال/تومان با نمونه بانک شما تأیید شود.")
+                .setMessage("$added برداشت جدید ثبت شد.\n$transfersIgnored انتقالِ قابل‌تشخیص کنار گذاشته شد.\n$skipped پیامک تکراری، نامرتبط یا غیرقابل تشخیص کنار گذاشته شد.\n\nتشخیص انتقال بر اساس تطبیق مبلغ و زمان است و ممکن است همه انتقال‌ها را شناسایی نکند.")
                 .setPositiveButton("متوجه شدم") { _, _ -> render() }.show()
         } catch (_: SecurityException) {
             AlertDialog.Builder(this).setMessage("دسترسی خواندن پیامک داده نشد.").setPositiveButton("باشه", null).show()
         } catch (_: Exception) {
             AlertDialog.Builder(this).setMessage("خواندن پیامک‌ها با خطا روبه‌رو شد.").setPositiveButton("باشه", null).show()
         }
+    }
+
+    private fun parseStandaloneAmounts(body: String): List<Long> = normalizeDigits(body).lines().mapNotNull { raw ->
+        val line = raw.trim().replace(" ", "")
+        if (line.startsWith("-") || line.contains("مانده") || line.contains("رمز")) return@mapNotNull null
+        if (!Regex("^[0-9]{1,3}(?:,[0-9]{3})+$").matches(line)) return@mapNotNull null
+        line.replace(",", "").toLongOrNull()
+    }
+
+    private fun showMonthlyReport() {
+        val cal = Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+        val start = cal.timeInMillis; cal.add(Calendar.MONTH, 1)
+        val items = db.listRange(start, cal.timeInMillis)
+        val breakdown = items.groupBy { it.category }.entries.sortedByDescending { it.value.sumOf(Expense::amount) }
+            .joinToString("\n") { (cat, values) -> "$cat: ${money(values.sumOf(Expense::amount))} تومان" }
+        AlertDialog.Builder(this).setTitle("گزارش ماه جاری")
+            .setMessage("مجموع: ${money(items.sumOf(Expense::amount))} تومان\nتعداد هزینه‌ها: ${items.size}\n\n${breakdown.ifBlank { "هنوز هزینه‌ای ثبت نشده است." }}")
+            .setPositiveButton("بستن", null).show()
     }
 
     private fun isLikelyBankSms(address: String, body: String): Boolean {
@@ -187,7 +216,8 @@ private class ExpenseDb(context: android.content.Context) : SQLiteOpenHelper(con
     fun insert(e: Expense) { val v = ContentValues().apply { put("payload", crypto.encrypt(encode(e))) }; writableDatabase.insert("expenses", null, v) }
     fun insertSmsExpense(e: Expense, fingerprint: String) { val d = writableDatabase; d.beginTransaction(); try { val seen = ContentValues().apply { put("fingerprint", fingerprint) }; if (d.insertWithOnConflict("sms_seen", null, seen, SQLiteDatabase.CONFLICT_IGNORE) != -1L) { val v = ContentValues().apply { put("payload", crypto.encrypt(encode(e))) }; d.insert("expenses", null, v) }; d.setTransactionSuccessful() } finally { d.endTransaction() } }
     fun hasSms(f: String) = readableDatabase.rawQuery("SELECT 1 FROM sms_seen WHERE fingerprint=?", arrayOf(f)).use { it.moveToFirst() }
-    fun list(day: Long): List<Expense> = readableDatabase.rawQuery("SELECT id,payload FROM expenses", null).use { c -> buildList { while (c.moveToNext()) { val e = decode(crypto.decrypt(c.getBlob(1))); if (e.day == day) add(e.copy(id = c.getLong(0))) } } }.sortedByDescending { it.id }
+    fun list(day: Long): List<Expense> { val end = Calendar.getInstance().apply { timeInMillis = day; add(Calendar.DAY_OF_MONTH, 1) }.timeInMillis; return listRange(day, end).sortedByDescending { it.id } }
+    fun listRange(start: Long, end: Long): List<Expense> = readableDatabase.rawQuery("SELECT id,payload FROM expenses", null).use { c -> buildList { while (c.moveToNext()) { val e = decode(crypto.decrypt(c.getBlob(1))); if (e.day >= start && e.day < end) add(e.copy(id = c.getLong(0))) } } }.sortedByDescending { it.day }
     fun update(e: Expense) { val v = ContentValues().apply { put("payload", crypto.encrypt(encode(e))) }; writableDatabase.update("expenses", v, "id=?", arrayOf(e.id.toString())) }
     fun delete(id: Long) { writableDatabase.delete("expenses", "id=?", arrayOf(id.toString())) }
     private fun encode(e: Expense) = "${e.amount}\n${e.category}\n${e.note}\n${e.day}".toByteArray(Charsets.UTF_8)
