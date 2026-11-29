@@ -41,13 +41,14 @@ object SmsExpenseParser {
         }.firstOrNull()
     }
 
-    fun parseDebit(sender: String?, body: String, timestamp: Long): Candidate? {
+    fun parseDebit(sender: String?, body: String, timestamp: Long, knownBankSenders: Set<String> = emptySet()): Candidate? {
         val text = normalizeDigits(body).replace('\u200c', ' ')
         if (transferPhrase.containsMatchIn(text)) return null
         if (listOf("واریز", "برگشت", "ناموفق", "رمز", "رمز پویا", "رمز یکبار مصرف").any { text.contains(it) }) return null
 
         // The first format puts the bank's service identifier in the message body, not necessarily in sender.
-        val hasBankContext = sender?.contains(bankMarker) == true || text.contains(bankMarker) ||
+        val normalizedSender = sender?.trim().orEmpty()
+        val hasBankContext = normalizedSender.contains(bankMarker) || normalizedSender in knownBankSenders || text.contains(bankMarker) ||
             text.contains("مانده") || text.lineSequence().any { debitWord.containsMatchIn(it) }
         if (!hasBankContext) return null
 

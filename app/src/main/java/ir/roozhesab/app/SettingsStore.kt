@@ -1,0 +1,44 @@
+package ir.roozhesab.app
+
+import android.content.Context
+
+/** Small preferences store for editable categories and bank sender-prefix mappings. */
+class SettingsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("roozhesab_settings", Context.MODE_PRIVATE)
+
+    fun categories(): List<String> = (prefs.getStringSet(KEY_CATEGORIES, null)?.toList()
+        ?: DEFAULT_CATEGORIES).distinct().sortedWith(compareBy { DEFAULT_CATEGORIES.indexOf(it).let { i -> if (i < 0) 1000 else i } })
+
+    fun addCategory(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        prefs.edit().putStringSet(KEY_CATEGORIES, (categories() + clean).toSet()).apply()
+    }
+
+    fun removeCategory(name: String) {
+        val remaining = categories().filterNot { it == name }
+        if (remaining.isNotEmpty()) prefs.edit().putStringSet(KEY_CATEGORIES, remaining.toSet()).apply()
+    }
+
+    fun bankMappings(): Map<String, String> {
+        val all = prefs.all
+        return all.filterKeys { it.startsWith(BANK_PREFIX) }
+            .mapKeys { it.key.removePrefix(BANK_PREFIX) }
+            .mapValues { it.value as? String ?: "" }
+            .filterValues { it.isNotBlank() }
+    }
+
+    fun saveBank(sender: String, bankName: String) {
+        val key = sender.trim()
+        val name = bankName.trim()
+        if (key.isNotBlank() && name.isNotBlank()) prefs.edit().putString(BANK_PREFIX + key, name).apply()
+    }
+
+    fun removeBank(sender: String) { prefs.edit().remove(BANK_PREFIX + sender).apply() }
+
+    companion object {
+        private const val KEY_CATEGORIES = "expense_categories"
+        private const val BANK_PREFIX = "bank_sender_"
+        val DEFAULT_CATEGORIES = listOf("خوراک و رستوران", "حمل‌ونقل", "خرید خانه", "قبوض و خدمات", "درمان", "تفریح", "پوشاک", "آموزش", "کارمزد بانکی", "سایر")
+    }
+}

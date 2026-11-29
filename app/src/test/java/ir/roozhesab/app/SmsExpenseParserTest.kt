@@ -50,6 +50,24 @@ class SmsExpenseParserTest {
         assertEquals(45, result.persianDate.second)
     }
 
+    @Test fun parsesBothSameFormatDebitsAtSameMinute() {
+        val first = "10.6461472.1\n-40,000,000 \n09/08_14:35\nمانده: 508,255,695"
+        val second = "10.6461472.1\n-21,500 \n09/08_14:35\nمانده: 548,255,695"
+        val a = SmsExpenseParser.parseDebit("10.6461472.1", first, 1_700_000_000_000L)
+        val b = SmsExpenseParser.parseDebit("10.6461472.1", second, 1_700_000_000_000L)
+        assertNotNull(a)
+        assertNotNull(b)
+        assertEquals(40_000_000L, a!!.amount)
+        assertEquals(21_500L, b!!.amount)
+    }
+
+    @Test fun recognizesConfiguredBankSenderForNegativeDebit() {
+        val body = "-40,000,000\n09/08_14:35\nمانده: 508,255,695"
+        val result = SmsExpenseParser.parseDebit("10001234", body, 1_700_000_000_000L, setOf("10001234"))
+        assertNotNull(result)
+        assertEquals(40_000_000L, result!!.amount)
+    }
+
     @Test fun rejectsOtpAndBalanceOnly() {
         assertNull(SmsExpenseParser.parseDebit("10.6461472.1", "رمز: 61021", 1L))
         assertNull(SmsExpenseParser.parseDebit("10.6461472.1", "مانده: 572,669,195", 1L))
