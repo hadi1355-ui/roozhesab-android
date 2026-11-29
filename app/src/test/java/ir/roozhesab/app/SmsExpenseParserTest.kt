@@ -8,18 +8,40 @@ class SmsExpenseParserTest {
         assertEquals("0123456789", SmsExpenseParser.normalizeDigits("۰۱۲۳۴۵۶۷۸۹"))
         assertEquals("0123456789", SmsExpenseParser.normalizeDigits("٠١٢٣٤٥٦٧٨٩"))
     }
-    @Test fun parsesBankDebitWithThousandsSeparator() {
-        val result = SmsExpenseParser.parseDebit("10.6461472.1", "10.6461472.1\n-170,000,000\n09/06_22:30\nمانده: 572,669,195", 1_700_000_000_000)
+
+    @Test fun parsesNegativeAmountWhenBankMarkerIsInBodyNotSender() {
+        val body = "10.6461472.1\n-500,000,000 \n09/08_12:09\nمانده: *****"
+        val result = SmsExpenseParser.parseDebit("10001234", body, 1_700_000_000_000)
         assertNotNull(result)
-        assertEquals(170_000_000L, result!!.amount)
+        assertEquals(500_000_000L, result!!.amount)
+        assertEquals(9, result.persianDate!!.month)
+        assertEquals(8, result.persianDate.day)
+        assertEquals(12, result.persianDate.hour)
+        assertEquals(9, result.persianDate.minute)
     }
+
+    @Test fun parsesPositiveAmountOnlyWhenSameLineContainsDebitWord() {
+        val body = "بانک سامان\nبرداشت مبلغ 559,000 پرداخت قبض\nاز 9002-888-1780635-1\nمانده 91,009,732\n1405/9/8\n19:28:45"
+        val result = SmsExpenseParser.parseDebit("Saman", body, 1_700_000_000_000)
+        assertNotNull(result)
+        assertEquals(559_000L, result!!.amount)
+        assertEquals(1405, result.persianDate!!.year)
+        assertEquals(9, result.persianDate.month)
+        assertEquals(8, result.persianDate.day)
+        assertEquals(19, result.persianDate.hour)
+        assertEquals(28, result.persianDate.minute)
+        assertEquals(45, result.persianDate.second)
+    }
+
     @Test fun rejectsOtpAndBalanceOnly() {
         assertNull(SmsExpenseParser.parseDebit("10.6461472.1", "رمز: 61021", 1L))
         assertNull(SmsExpenseParser.parseDebit("10.6461472.1", "مانده: 572,669,195", 1L))
     }
-    @Test fun rejectsUnrecognizedSender() {
-        assertNull(SmsExpenseParser.parseDebit("OTHER", "-15,000\nخرید با کارت", 1L))
+
+    @Test fun rejectsPositiveAmountWithoutDebitWord() {
+        assertNull(SmsExpenseParser.parseDebit("Saman", "پرداخت مبلغ 559,000\nمانده 91,009,732", 1L))
     }
+
     @Test fun identifiesTransferNoticeSeparately() {
         assertEquals(15_000_000L, SmsExpenseParser.isTransferNotice("محرمانه\nانتقال به\n606373*1536\n15,000,000\nرمز:61021"))
     }
