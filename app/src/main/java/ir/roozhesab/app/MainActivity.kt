@@ -107,6 +107,7 @@ data class ScanResult(val added: Int, val ignored: Int)
 }
 
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun AddExpenseDialog(onDismiss: () -> Unit, onSave: (Long,String,String)->Unit) {
     val categories = listOf("خوراک و رستوران", "حمل‌ونقل", "خرید خانه", "قبوض و خدمات", "درمان", "تفریح", "پوشاک", "آموزش", "کارمزد بانکی", "سایر")
     var amount by remember { mutableStateOf("") }
