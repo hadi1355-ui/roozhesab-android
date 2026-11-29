@@ -67,6 +67,7 @@ data class ScanResult(val added: Int, val ignored: Int)
     var scanResult by remember { mutableStateOf<String?>(null) }
     var showMonthly by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ExpenseStore.Expense?>(null) }
+    var pendingEdit by remember { mutableStateOf<ExpenseStore.Expense?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) { val r = scan(); expenses = store.all(); scanResult = "${r.added} هزینه جدید ثبت شد؛ ${r.ignored} پیامک نادیده گرفته شد." }
         else scanResult = "مجوز پیامک داده نشد؛ هیچ پیامی خوانده نشد."
@@ -88,13 +89,25 @@ data class ScanResult(val added: Int, val ignored: Int)
                 items(expenses, key = { it.id }) { e ->
                     Card(Modifier.fillMaxWidth()) { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Text(e.note, fontWeight = FontWeight.SemiBold); Text("${e.category} • ${formatPersianDate(e.occurredAt)}", style = MaterialTheme.typography.bodySmall); Text(money(e.amount), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) }
-                        TextButton(onClick = { pendingDelete = e }) { Text("حذف") }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            TextButton(onClick = { pendingEdit = e }) {
+                                Text(if (e.category == "نیازمند دسته‌بندی") "انتخاب دسته" else "ویرایش")
+                            }
+                            TextButton(onClick = { pendingDelete = e }) { Text("حذف") }
+                        }
                     } }
                 }
             }
         }
     }
     if (showAdd) AddExpenseDialog(onDismiss = { showAdd = false }) { amount, category, note -> store.insert(amount, category, note, System.currentTimeMillis()); expenses=store.all(); showAdd=false }
+    pendingEdit?.let { e ->
+        EditExpenseDialog(expense = e, onDismiss = { pendingEdit = null }) { amount, category, note ->
+            store.update(e.id, amount, category, note)
+            expenses = store.all()
+            pendingEdit = null
+        }
+    }
     pendingDelete?.let { e -> AlertDialog(onDismissRequest={pendingDelete=null}, title={Text("حذف هزینه؟")}, confirmButton={TextButton(onClick={store.delete(e.id); expenses=store.all(); pendingDelete=null}){Text("حذف")}}, dismissButton={TextButton(onClick={pendingDelete=null}){Text("انصراف")}}) }
     if (showMonthly) {
         val monthStart = persianMonthStartMillis()
@@ -125,6 +138,54 @@ data class ScanResult(val added: Int, val ignored: Int)
         OutlinedTextField(note, { note=it }, label={Text("شرح")}, singleLine=true)
     }}, confirmButton={TextButton(enabled=(amount.toLongOrNull() ?: 0)>0, onClick={onSave(amount.toLong(),category,note.ifBlank{"هزینه دستی"})}){Text("ثبت")}}, dismissButton={TextButton(onClick=onDismiss){Text("انصراف")}})
 }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun EditExpenseDialog(
+    expense: ExpenseStore.Expense,
+    onDismiss: () -> Unit,
+    onSave: (Long, String, String) -> Unit
+) {
+    val categories = listOf("خوراک و رستوران", "حمل‌ونقل", "خرید خانه", "قبوض و خدمات", "درمان", "تفریح", "پوشاک", "آموزش", "کارمزد بانکی", "سایر")
+    var amount by remember(expense.id) { mutableStateOf(expense.amount.toString()) }
+    var category by remember(expense.id) { mutableStateOf(if (expense.category == "نیازمند دسته‌بندی") "" else expense.category) }
+    var expanded by remember(expense.id) { mutableStateOf(false) }
+    var note by remember(expense.id) { mutableStateOf(expense.note) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (expense.category == "نیازمند دسته‌بندی") "انتخاب دسته‌بندی هزینه" else "ویرایش هزینه") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { value -> amount = value.filter { it.isDigit() }.map { ch -> when (ch) { in '۰'..'۹' -> (ch.code - '۰'.code + '0'.code).toChar(); in '٠'..'٩' -> (ch.code - '٠'.code + '0'.code).toChar(); else -> ch } }.joinToString("") },
+                    label = { Text("مبلغ (ریال)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+                ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) {
+                    OutlinedTextField(
+                        value = category.ifBlank { "انتخاب دسته‌بندی" },
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("دسته‌بندی") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        categories.forEach { item ->
+                            DropdownMenuItem(text = { Text(item) }, onClick = { category = item; expanded = false })
+                        }
+                    }
+                }
+                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("شرح") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = (amount.toLongOrNull() ?: 0L) > 0L && category.isNotBlank(), onClick = { onSave(amount.toLong(), category, note.ifBlank { "هزینه بانکی" }) }) { Text("ذخیره") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("انصراف") } }
+    )
+}
+
 private fun money(v: Long) = String.format(Locale("fa"), "%,d", v)
 
 

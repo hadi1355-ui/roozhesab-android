@@ -20,6 +20,23 @@ class SmsExpenseParserTest {
         assertEquals(9, result.persianDate.minute)
     }
 
+
+    @Test fun parsesTheThirdNegativeDebitOfFortyMillionRials() {
+        val body = "10.6461472.1\n-40,000,000 \n09/08_14:35\n*****"
+        val result = SmsExpenseParser.parseDebit("10001234", body, 1_700_000_000_000)
+        assertNotNull(result)
+        assertEquals(40_000_000L, result!!.amount)
+        assertEquals(14, result.persianDate!!.hour)
+        assertEquals(35, result.persianDate.minute)
+    }
+
+    @Test fun acceptsUnicodeMinusAndPersianDigits() {
+        val body = "10.6461472.1\n−۴۰٬۰۰۰٬۰۰۰\n09/08_14:35\n*****"
+        val result = SmsExpenseParser.parseDebit("10001234", body, 1_700_000_000_000)
+        assertNotNull(result)
+        assertEquals(40_000_000L, result!!.amount)
+    }
+
     @Test fun parsesPositiveAmountOnlyWhenSameLineContainsDebitWord() {
         val body = "بانک سامان\nبرداشت مبلغ 559,000 پرداخت قبض\nاز 9002-888-1780635-1\nمانده 91,009,732\n1405/9/8\n19:28:45"
         val result = SmsExpenseParser.parseDebit("Saman", body, 1_700_000_000_000)

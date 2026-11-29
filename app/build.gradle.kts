@@ -11,8 +11,8 @@ android {
         applicationId = "ir.roozhesab"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.3"
+        versionCode = 9
+        versionName = "0.5.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }

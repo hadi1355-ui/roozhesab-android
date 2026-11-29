@@ -15,7 +15,7 @@ object SmsExpenseParser {
         val persianDate: PersianDateParts? = null
     )
 
-    private val negativeAmountLine = Regex("^\\s*-\\s*([0-9][0-9,٬،]*)\\s*$")
+    private val negativeAmountLine = Regex("^\\s*-\\s*([0-9][0-9, ]*)\\s*$")
     private val amountToken = Regex("(?<![0-9])([0-9][0-9,٬،]{2,})")
     private val datePattern = Regex("(?<![0-9])(?:(\\d{4})/)?(\\d{1,2})/(\\d{1,2})(?:[_ T\\r\\n]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?")
     private val transferPhrase = Regex("انتقال\\s+به|کارت\\s+به\\s+کارت")
@@ -27,6 +27,7 @@ object SmsExpenseParser {
             in '۰'..'۹' -> (ch.code - '۰'.code + '0'.code).toChar()
             in '٠'..'٩' -> (ch.code - '٠'.code + '0'.code).toChar()
             '٬', '،' -> ','
+            '−', '﹣', '－' -> '-'
             else -> ch
         }) }
     }
@@ -56,14 +57,14 @@ object SmsExpenseParser {
             if (trimmed.contains("مانده")) continue
             val negative = negativeAmountLine.matchEntire(trimmed)
             if (negative != null) {
-                amount = negative.groupValues[1].replace(",", "").toLongOrNull()
+                amount = negative.groupValues[1].replace(",", "").replace(" ", "").toLongOrNull()
                 if (amount != null) break
             }
             // Positive amounts are accepted only when the same line explicitly says برداشت.
             if (debitWord.containsMatchIn(trimmed)) {
                 val afterDebit = trimmed.substringAfter("برداشت")
                 val amountText = amountToken.find(afterDebit)?.groupValues?.get(1)
-                amount = amountText?.replace(",", "")?.toLongOrNull()
+                amount = amountText?.replace(",", "")?.replace(" ", "")?.toLongOrNull()
                 if (amount != null) break
             }
         }
