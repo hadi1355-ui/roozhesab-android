@@ -10,7 +10,7 @@ object SmsExpenseParser {
     private val bankMarker = "10.6461472.1"
 
     fun normalizeDigits(s: String): String = buildString {
-        s.forEach { ch -> append(when (ch) { in '۰'..'۹' -> ch - '۰' + '0'; in '٠'..'٩' -> ch - '٠' + '0'; else -> ch }) }
+        s.forEach { ch -> append(when (ch) { in '۰'..'۹' -> (ch.code - '۰'.code + '0'.code).toChar(); in '٠'..'٩' -> (ch.code - '٠'.code + '0'.code).toChar(); else -> ch }) }
     }
     fun isTransferNotice(body: String): Long? {
         val text = normalizeDigits(body)

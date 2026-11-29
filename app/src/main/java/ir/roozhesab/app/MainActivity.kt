@@ -108,7 +108,7 @@ data class ScanResult(val added: Int, val ignored: Int)
 @Composable private fun AddExpenseDialog(onDismiss: () -> Unit, onSave: (Long,String,String)->Unit) {
     var amount by remember { mutableStateOf("") }; var category by remember { mutableStateOf("سایر") }; var note by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest=onDismiss, title={Text("ثبت هزینه")}, text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(amount, { amount=it.filter { ch -> ch.isDigit() }.map { ch -> when (ch) { in '۰'..'۹' -> ch - '۰' + '0'; in '٠'..'٩' -> ch - '٠' + '0'; else -> ch } }.joinToString("") }, label={Text("مبلغ")}, keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number), singleLine=true)
+        OutlinedTextField(amount, { amount=it.filter { ch -> ch.isDigit() }.map { ch -> when (ch) { in '۰'..'۹' -> (ch.code - '۰'.code + '0'.code).toChar(); in '٠'..'٩' -> (ch.code - '٠'.code + '0'.code).toChar(); else -> ch } }.joinToString("") }, label={Text("مبلغ")}, keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number), singleLine=true)
         OutlinedTextField(category, { category=it }, label={Text("دسته‌بندی")}, singleLine=true)
         OutlinedTextField(note, { note=it }, label={Text("شرح")}, singleLine=true)
     }}, confirmButton={TextButton(enabled=(amount.toLongOrNull() ?: 0)>0, onClick={onSave(amount.toLong(),category.ifBlank{"سایر"},note.ifBlank{"هزینه دستی"})}){Text("ثبت")}}, dismissButton={TextButton(onClick=onDismiss){Text("انصراف")}})

@@ -4,6 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SmsExpenseParserTest {
+    @Test fun normalizesPersianAndArabicDigits() {
+        assertEquals("0123456789", SmsExpenseParser.normalizeDigits("۰۱۲۳۴۵۶۷۸۹"))
+        assertEquals("0123456789", SmsExpenseParser.normalizeDigits("٠١٢٣٤٥٦٧٨٩"))
+    }
     @Test fun parsesBankDebitWithThousandsSeparator() {
         val result = SmsExpenseParser.parseDebit("10.6461472.1", "10.6461472.1\n-170,000,000\n09/06_22:30\nمانده: 572,669,195", 1_700_000_000_000)
         assertNotNull(result)

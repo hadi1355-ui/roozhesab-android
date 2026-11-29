@@ -23,3 +23,8 @@
 
 ## ساخت
 GitHub Actions با هر push به `main` تست‌های واحد و `assembleDebug` را اجرا می‌کند. خروجی APK در Artifact با نام `roozhesab-debug-apk` قرار می‌گیرد.
+
+
+## نسخه ۰.۵.۱ — اصلاح کامپایل ارقام فارسی
+- تبدیل رقم‌های فارسی و عربی به ASCII با محاسبه صریح کد یونیکد و تبدیل به `Char`؛ رفع خطاهای Kotlin در `MainActivity` و `SmsExpenseParser`.
+- افزودن تست واحد برای هر دو مجموعه رقم فارسی و عربی.
