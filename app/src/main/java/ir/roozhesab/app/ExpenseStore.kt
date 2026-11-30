@@ -1,11 +1,11 @@
 package ir.roozhesab.app
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -13,19 +13,29 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Small local-only store. Expense descriptions and amounts are encrypted before SQLite persistence. */
-class ExpenseStore(context: Context) : SQLiteOpenHelper(context, "roozhesab.db", null, 1) {
+/** Local-only encrypted expense store. Schema v2 adds encrypted sender and bank-name fields. */
+class ExpenseStore(context: Context) : SQLiteOpenHelper(context, "roozhesab.db", null, 2) {
     private val crypto = LocalCrypto()
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, amount BLOB NOT NULL, category BLOB NOT NULL, note BLOB NOT NULL, occurred_at INTEGER NOT NULL, fingerprint TEXT UNIQUE)")
-    }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    data class Expense(val id: Long, val amount: Long, val category: String, val note: String, val occurredAt: Long)
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE expenses(id INTEGER PRIMARY KEY AUTOINCREMENT, amount BLOB NOT NULL, category BLOB NOT NULL, note BLOB NOT NULL, occurred_at INTEGER NOT NULL, fingerprint TEXT UNIQUE, bank_name BLOB, sender BLOB)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE expenses ADD COLUMN bank_name BLOB")
+            db.execSQL("ALTER TABLE expenses ADD COLUMN sender BLOB")
+        }
+    }
+
+    data class Expense(
+        val id: Long, val amount: Long, val category: String, val note: String,
+        val occurredAt: Long, val bankName: String = "", val sender: String = ""
+    )
 
     @Synchronized fun insert(amount: Long, category: String, note: String, at: Long, fingerprint: String? = null): Boolean {
         require(amount > 0)
-        val values = android.content.ContentValues().apply {
+        val values = ContentValues().apply {
             put("amount", crypto.encrypt(amount.toString()))
             put("category", crypto.encrypt(category))
             put("note", crypto.encrypt(note))
@@ -35,18 +45,65 @@ class ExpenseStore(context: Context) : SQLiteOpenHelper(context, "roozhesab.db",
         return writableDatabase.insertWithOnConflict("expenses", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
 
+    /** Insert a newly seen SMS, or refresh only its machine-derived fields. User edits survive rescans. */
+    @Synchronized fun upsertSms(
+        amount: Long, occurredAt: Long, fingerprint: String, sender: String, bankName: String
+    ): Boolean {
+        require(amount > 0)
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("amount", crypto.encrypt(amount.toString()))
+            put("occurred_at", occurredAt)
+            if (sender.isNotBlank()) put("sender", crypto.encrypt(sender))
+            if (bankName.isNotBlank()) put("bank_name", crypto.encrypt(bankName))
+        }
+        db.beginTransaction()
+        try {
+            val existingId = db.rawQuery("SELECT id FROM expenses WHERE fingerprint=? LIMIT 1", arrayOf(fingerprint)).use { c ->
+                if (c.moveToFirst()) c.getLong(0) else null
+            }
+            if (existingId != null) {
+                // Intentionally do NOT update category or note: these may have been edited by user.
+                db.update("expenses", values, "id=?", arrayOf(existingId.toString()))
+                db.setTransactionSuccessful()
+                return false
+            }
+            values.put("category", crypto.encrypt("نیازمند دسته‌بندی"))
+            values.put("note", crypto.encrypt("برداشت بانکی"))
+            values.put("fingerprint", fingerprint)
+            val inserted = db.insertWithOnConflict("expenses", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+            db.setTransactionSuccessful()
+            return inserted
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     @Synchronized fun all(): List<Expense> {
         val result = mutableListOf<Expense>()
-        readableDatabase.rawQuery("SELECT id,amount,category,note,occurred_at FROM expenses ORDER BY occurred_at DESC", null).use { c ->
-            while (c.moveToNext()) result += Expense(c.getLong(0), crypto.decrypt(c.getBlob(1)).toLong(), crypto.decrypt(c.getBlob(2)), crypto.decrypt(c.getBlob(3)), c.getLong(4))
+        readableDatabase.rawQuery("SELECT id,amount,category,note,occurred_at,bank_name,sender FROM expenses ORDER BY occurred_at DESC", null).use { c ->
+            while (c.moveToNext()) {
+                result += Expense(
+                    c.getLong(0), crypto.decrypt(c.getBlob(1)).toLong(), crypto.decrypt(c.getBlob(2)),
+                    crypto.decrypt(c.getBlob(3)), c.getLong(4),
+                    c.getBlob(5)?.let { crypto.decrypt(it) }.orEmpty(),
+                    c.getBlob(6)?.let { crypto.decrypt(it) }.orEmpty()
+                )
+            }
         }
         return result
     }
+
     @Synchronized fun delete(id: Long) { writableDatabase.delete("expenses", "id=?", arrayOf(id.toString())) }
+
     @Synchronized fun update(id: Long, amount: Long, category: String, note: String) {
         require(amount > 0)
-        val v = android.content.ContentValues().apply { put("amount", crypto.encrypt(amount.toString())); put("category", crypto.encrypt(category)); put("note", crypto.encrypt(note)) }
-        writableDatabase.update("expenses", v, "id=?", arrayOf(id.toString()))
+        val values = ContentValues().apply {
+            put("amount", crypto.encrypt(amount.toString()))
+            put("category", crypto.encrypt(category))
+            put("note", crypto.encrypt(note))
+        }
+        writableDatabase.update("expenses", values, "id=?", arrayOf(id.toString()))
     }
 }
 

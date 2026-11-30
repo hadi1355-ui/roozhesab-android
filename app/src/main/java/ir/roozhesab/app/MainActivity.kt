@@ -35,10 +35,23 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         store = ExpenseStore(this)
         settings = SettingsStore(this)
-        setContent { MaterialTheme { ExpenseScreen(store, settings, ::scanTodaySms, ::discoverSmsSenders) } }
+        setContent {
+            val colors = lightColorScheme(
+                primary = androidx.compose.ui.graphics.Color(0xFF6750A4),
+                onPrimary = androidx.compose.ui.graphics.Color.White,
+                primaryContainer = androidx.compose.ui.graphics.Color(0xFFE9DDFF),
+                onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF24113F),
+                secondary = androidx.compose.ui.graphics.Color(0xFF625B71),
+                background = androidx.compose.ui.graphics.Color(0xFFF8F6FC),
+                surface = androidx.compose.ui.graphics.Color(0xFFFFFBFF),
+                surfaceVariant = androidx.compose.ui.graphics.Color(0xFFF0ECF5),
+                outline = androidx.compose.ui.graphics.Color(0xFFCAC3D4)
+            )
+            MaterialTheme(colorScheme = colors) { ExpenseScreen(store, settings, ::scanTodaySms, ::discoverSmsSenders) }
+        }
     }
 
-    private fun scanTodaySms(knownBankSenders: Set<String>): ScanResult {
+    private fun scanTodaySms(bankMappings: Map<String, String>): ScanResult {
         val start = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
         val rows = mutableListOf<Triple<String?, String, Long>>()
         contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("address", "body", "date"), "date >= ?", arrayOf(start.toString()), "date ASC")?.use { c ->
@@ -49,9 +62,9 @@ class MainActivity : ComponentActivity() {
         rows.forEach { (sender, body, time) ->
             // Transfer detection is deliberately local to this SMS. Never discard a debit
             // because a different message happened to contain the same amount nearby in time.
-            val candidate = SmsExpenseParser.parseDebit(sender, body, time, knownBankSenders) ?: run { ignored++; return@forEach }
+            val candidate = SmsExpenseParser.parseDebit(sender, body, time, bankMappings.keys, bankMappings) ?: run { ignored++; return@forEach }
             val occurredAt = candidate.persianDate?.toTimestamp(candidate.timestamp) ?: candidate.timestamp
-            if (store.insert(candidate.amount, "نیازمند دسته‌بندی", "برداشت بانکی", occurredAt, candidate.fingerprint)) added++ else ignored++
+            if (store.upsertSms(candidate.amount, occurredAt, candidate.fingerprint, sender.orEmpty(), candidate.bankName)) added++ else ignored++
         }
         return ScanResult(added, ignored)
     }
@@ -69,7 +82,7 @@ class MainActivity : ComponentActivity() {
 data class ScanResult(val added: Int, val ignored: Int)
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun ExpenseScreen(store: ExpenseStore, settings: SettingsStore, scan: (Set<String>) -> ScanResult, discoverSenders: () -> List<String>) {
+@Composable private fun ExpenseScreen(store: ExpenseStore, settings: SettingsStore, scan: (Map<String, String>) -> ScanResult, discoverSenders: () -> List<String>) {
     var expenses by remember { mutableStateOf(store.all()) }
     var categories by remember { mutableStateOf(settings.categories()) }
     var banks by remember { mutableStateOf(settings.bankMappings()) }
@@ -78,52 +91,114 @@ data class ScanResult(val added: Int, val ignored: Int)
     var scanResult by remember { mutableStateOf<String?>(null) }
     var showMonthly by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    var historyDate by remember {
+        mutableLongStateOf(PersianCalendar().apply {
+            timeInMillis = System.currentTimeMillis()
+            add(PersianCalendar.DAY_OF_MONTH, -1)
+        }.timeInMillis)
+    }
+    val initialHistoryCalendar = remember { PersianCalendar().apply { timeInMillis = historyDate } }
+    var historyYear by remember { mutableStateOf(initialHistoryCalendar.get(PersianCalendar.YEAR).toString()) }
+    var historyMonth by remember { mutableStateOf((initialHistoryCalendar.get(PersianCalendar.MONTH) + 1).toString()) }
+    var historyDay by remember { mutableStateOf(initialHistoryCalendar.get(PersianCalendar.DAY_OF_MONTH).toString()) }
+    var historyDateError by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ExpenseStore.Expense?>(null) }
     var pendingEdit by remember { mutableStateOf<ExpenseStore.Expense?>(null) }
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) { val r = scan(banks.keys); expenses = store.all(); scanResult = "${r.added} هزینه جدید ثبت شد؛ ${r.ignored} پیامک نادیده گرفته شد." }
+        if (granted) { val r = scan(banks); expenses = store.all(); scanResult = "${r.added} هزینه جدید ثبت شد؛ ${r.ignored} پیامک نادیده گرفته شد." }
         else scanResult = "مجوز پیامک داده نشد؛ هیچ پیامی خوانده نشد."
     }
     val today = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY,0); set(Calendar.MINUTE,0); set(Calendar.SECOND,0); set(Calendar.MILLISECOND,0) }.timeInMillis
     val tomorrow = Calendar.getInstance().apply { timeInMillis = today; add(Calendar.DAY_OF_MONTH, 1) }.timeInMillis
-    val visibleExpenses = if (selectedTab == 0) expenses.filter { it.occurredAt in today until tomorrow } else expenses.filter { it.occurredAt < today || it.occurredAt >= tomorrow }
+    val historyStart = PersianCalendar().apply {
+        timeInMillis = historyDate
+        set(PersianCalendar.HOUR_OF_DAY, 0); set(PersianCalendar.MINUTE, 0)
+        set(PersianCalendar.SECOND, 0); set(PersianCalendar.MILLISECOND, 0)
+    }.timeInMillis
+    val historyEnd = PersianCalendar().apply { timeInMillis = historyStart; add(PersianCalendar.DAY_OF_MONTH, 1) }.timeInMillis
+    fun setHistoryDate(value: Long) {
+        historyDate = value
+        val c = PersianCalendar().apply { timeInMillis = value }
+        historyYear = c.get(PersianCalendar.YEAR).toString()
+        historyMonth = (c.get(PersianCalendar.MONTH) + 1).toString()
+        historyDay = c.get(PersianCalendar.DAY_OF_MONTH).toString()
+        historyDateError = false
+    }
+    val visibleExpenses = if (selectedTab == 0) expenses.filter { it.occurredAt in today until tomorrow } else expenses.filter { it.occurredAt in historyStart until historyEnd }
     val total = visibleExpenses.sumOf { it.amount }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("روزحساب", fontWeight = FontWeight.Bold) }, actions = { TextButton(onClick = { showSettings = true }) { Text("تنظیمات") } }) },
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = { TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            title = { Column { Text("روزحساب", fontWeight = FontWeight.Bold); Text("مدیریت هوشمند هزینه‌ها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+            actions = { TextButton(onClick = { showSettings = true }) { Text("تنظیمات") } }
+        ) },
         floatingActionButton = { FloatingActionButton(onClick = { showAdd = true }) { Text("+") } }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("امروز") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("روزهای دیگر") })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("تاریخچه") })
             }
-            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(if (selectedTab == 0) "هزینه امروز" else "هزینه روزهای دیگر", style = MaterialTheme.typography.titleMedium)
-                    Text(money(total), fontSize = 27.sp, fontWeight = FontWeight.Bold)
-                    Text("تمام مبالغ به ریال است", style = MaterialTheme.typography.bodySmall)
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = RoundedCornerShape(26.dp),
+                shadowElevation = 3.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(if (selectedTab == 0) "مجموع هزینه‌های امروز" else "مجموع هزینه‌های ${formatPersianDate(historyStart).substringBefore(' ')}", style = MaterialTheme.typography.titleSmall)
+                    Text(money(total), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("ریال  •  ${visibleExpenses.size} تراکنش", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .75f))
                 }
             }
             if (selectedTab == 0) {
                 Button(onClick = {
                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) {
-                        val r = scan(banks.keys); expenses = store.all(); scanResult = "${r.added} هزینه جدید ثبت شد؛ ${r.ignored} پیامک نادیده گرفته شد."
+                        val r = scan(banks); expenses = store.all(); scanResult = "${r.added} هزینه جدید ثبت شد؛ ${r.ignored} پیامک نادیده گرفته شد."
                     } else permission.launch(Manifest.permission.READ_SMS)
                 }, modifier = Modifier.fillMaxWidth()) { Text("بررسی پیامک‌های امروز") }
                 OutlinedButton(onClick = { showMonthly = true }, modifier = Modifier.fillMaxWidth()) { Text("گزارش ماه جاری") }
             } else {
-                Text("برای ثبت هزینه در تاریخ دلخواه، دکمه + را بزنید.", style = MaterialTheme.typography.bodyMedium)
+                Text("مرور و ویرایش هزینه‌های روزهای گذشته", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(historyYear, { historyYear = it.filter(Char::isDigit) }, Modifier.weight(1.2f), label = { Text("سال") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    OutlinedTextField(historyMonth, { historyMonth = it.filter(Char::isDigit) }, Modifier.weight(0.8f), label = { Text("ماه") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    OutlinedTextField(historyDay, { historyDay = it.filter(Char::isDigit) }, Modifier.weight(0.8f), label = { Text("روز") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                }
+                Button(onClick = {
+                    val selected = persianDateTimestamp(historyYear, historyMonth, historyDay)
+                    if (selected == null) historyDateError = true else setHistoryDate(selected)
+                }, modifier = Modifier.fillMaxWidth()) { Text("نمایش هزینه‌های این تاریخ") }
+                if (historyDateError) Text("تاریخ شمسی معتبر نیست.", color = MaterialTheme.colorScheme.error)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = {
+                        val c = PersianCalendar().apply { timeInMillis = historyStart; add(PersianCalendar.DAY_OF_MONTH, -1) }
+                        setHistoryDate(c.timeInMillis)
+                    }) { Text("روز قبل") }
+                    TextButton(onClick = {
+                        val c = PersianCalendar().apply { timeInMillis = historyStart; add(PersianCalendar.DAY_OF_MONTH, 1) }
+                        setHistoryDate(c.timeInMillis)
+                    }) { Text("روز بعد") }
+                }
             }
-            Text(if (selectedTab == 0) "هزینه‌های امروز" else "هزینه‌های روزهای دیگر", fontWeight = FontWeight.Bold)
+            Text(if (selectedTab == 0) "هزینه‌های امروز" else "هزینه‌های ${formatPersianDate(historyStart).substringBefore(' ')}", fontWeight = FontWeight.Bold)
             if (visibleExpenses.isEmpty()) Text("هزینه‌ای برای این بخش ثبت نشده است.", modifier = Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(visibleExpenses, key = { it.id }) { e ->
-                    Card(Modifier.fillMaxWidth()) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                    ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(e.note, fontWeight = FontWeight.SemiBold)
+                                Text(e.bankName.ifBlank { e.sender.ifBlank { e.note } }, fontWeight = FontWeight.SemiBold)
+                                if (e.note.isNotBlank() && (e.bankName.isNotBlank() || e.sender.isNotBlank())) Text(e.note, style = MaterialTheme.typography.bodySmall)
                                 Text("${e.category} • ${formatPersianDate(e.occurredAt)}", style = MaterialTheme.typography.bodySmall)
                                 Text(money(e.amount), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
@@ -137,7 +212,7 @@ data class ScanResult(val added: Int, val ignored: Int)
             }
         }
     }
-    if (showAdd) AddExpenseDialog(categories = categories, allowDate = selectedTab == 1, onDismiss = { showAdd = false }) { amount, category, note, at ->
+    if (showAdd) AddExpenseDialog(categories = categories, allowDate = selectedTab == 1, initialDate = historyDate, onDismiss = { showAdd = false }) { amount, category, note, at ->
         store.insert(amount, category, note, at); expenses = store.all(); showAdd = false
     }
     pendingEdit?.let { e -> EditExpenseDialog(expense = e, categories = categories, onDismiss = { pendingEdit = null }) { amount, category, note ->
@@ -165,12 +240,12 @@ data class ScanResult(val added: Int, val ignored: Int)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun AddExpenseDialog(categories: List<String>, allowDate: Boolean, onDismiss: () -> Unit, onSave: (Long, String, String, Long) -> Unit) {
+@Composable private fun AddExpenseDialog(categories: List<String>, allowDate: Boolean, initialDate: Long, onDismiss: () -> Unit, onSave: (Long, String, String, Long) -> Unit) {
     var amount by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(categories.firstOrNull() ?: "سایر") }
     var categoryExpanded by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
-    val nowPersian = remember { PersianCalendar().apply { timeInMillis = System.currentTimeMillis(); add(PersianCalendar.DAY_OF_MONTH, -1) } }
+    val nowPersian = remember(initialDate) { PersianCalendar().apply { timeInMillis = initialDate } }
     var year by remember { mutableStateOf(nowPersian.get(PersianCalendar.YEAR).toString()) }
     var month by remember { mutableStateOf((nowPersian.get(PersianCalendar.MONTH) + 1).toString()) }
     var day by remember { mutableStateOf(nowPersian.get(PersianCalendar.DAY_OF_MONTH).toString()) }

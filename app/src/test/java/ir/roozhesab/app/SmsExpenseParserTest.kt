@@ -68,6 +68,63 @@ class SmsExpenseParserTest {
         assertEquals(40_000_000L, result!!.amount)
     }
 
+    @Test fun parsesBankMelliTrailingMinusEvenWhenLineSaysTransfer() {
+        val body = "بانك ملي ايران\nانتقال:511,000-\nحساب:60008\nمانده:191,265\n0908-22:39"
+        val result = SmsExpenseParser.parseDebit("30009417", body, 1_795_000_000_000L)
+        assertNotNull(result)
+        assertEquals(511_000L, result!!.amount)
+        assertEquals("بانک ملی ایران", result.bankName)
+    }
+
+    @Test fun everySignedNegativeAmountIsRetainedForUserReview() {
+        val body = "تراکنش\nمبلغ: -۲۱٬۵۰۰\nانتقال وجه"
+        val result = SmsExpenseParser.parseDebit("unknown", body, 1_795_000_000_000L)
+        assertNotNull(result)
+        assertEquals(21_500L, result!!.amount)
+    }
+
+    @Test fun configuredSenderNameIsAttachedToCandidate() {
+        val body = "-40,000\nمانده:100,000"
+        val result = SmsExpenseParser.parseDebit("10001234", body, 1_795_000_000_000L,
+            setOf("10001234"), mapOf("10001234" to "بانک آزمایشی"))
+        assertNotNull(result)
+        assertEquals("بانک آزمایشی", result!!.bankName)
+    }
+
+    @Test fun identifiesCommonSenderIdsWithEditableMappingTakingPrecedence() {
+        val body = "-50,000\nمانده:500,000"
+        val melli = SmsExpenseParser.parseDebit("30009417", body, 1_795_000_000_000L)
+        assertEquals("بانک ملی ایران", melli!!.bankName)
+        val saman = SmsExpenseParser.parseDebit("۲۰۰۰۰", body, 1_795_000_000_000L)
+        assertEquals("بانک سامان", saman!!.bankName)
+        val custom = SmsExpenseParser.parseDebit("20000", body, 1_795_000_000_000L,
+            bankMappings = mapOf("20000" to "سامان شخصی"))
+        assertEquals("سامان شخصی", custom!!.bankName)
+    }
+
+
+    @Test fun parsesParsianSuccessfulPaymentWithoutNegativeSign() {
+        val body = "پرداخت شما در بانک پارسیان به مبلغ 341000 ریال با موفقیت انجام شد.\nشناسه پرداخت :5152248"
+        val result = SmsExpenseParser.parseDebit("300054", body, 1_795_000_000_000L)
+        assertNotNull(result)
+        assertEquals(341_000L, result!!.amount)
+        assertEquals("بانک پارسیان", result.bankName)
+    }
+
+    @Test fun parsesBankMehrTrailingMinusAndPersianDate() {
+        val body = "521070010126378001\n55,028,500-\n1405/9/5-23:10\nمانده:9,684,625"
+        val result = SmsExpenseParser.parseDebit("sender-mehr", body, 1_795_000_000_000L,
+            knownBankSenders = setOf("sender-mehr"), bankMappings = mapOf("sender-mehr" to "بانک مهر"))
+        assertNotNull(result)
+        assertEquals(55_028_500L, result!!.amount)
+        assertEquals(1405, result.persianDate!!.year)
+        assertEquals(9, result.persianDate.month)
+        assertEquals(5, result.persianDate.day)
+        assertEquals(23, result.persianDate.hour)
+        assertEquals(10, result.persianDate.minute)
+        assertEquals("بانک مهر", result.bankName)
+    }
+
     @Test fun rejectsOtpAndBalanceOnly() {
         assertNull(SmsExpenseParser.parseDebit("10.6461472.1", "رمز: 61021", 1L))
         assertNull(SmsExpenseParser.parseDebit("10.6461472.1", "مانده: 572,669,195", 1L))
