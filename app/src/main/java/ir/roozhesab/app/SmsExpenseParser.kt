@@ -49,13 +49,15 @@ object SmsExpenseParser {
     fun parseDebit(
         sender: String?, body: String, timestamp: Long,
         knownBankSenders: Set<String> = emptySet(),
-        bankMappings: Map<String, String> = emptyMap()
+        bankMappings: Map<String, String> = emptyMap(),
+        excludedSenders: Set<String> = emptySet()
     ): Candidate? {
         val text = normalizeDigits(body).replace('\u200c', ' ')
         if (otpWords.any { text.contains(it, ignoreCase = true) }) return null
 
         val senderValue = sender?.trim().orEmpty()
         val normalizedSender = normalizeSender(senderValue)
+        if (excludedSenders.any { normalizeSender(it) == normalizedSender }) return null
         val configuredBankName = bankMappings.entries.firstOrNull { normalizeSender(it.key) == normalizedSender }?.value?.takeIf { it.isNotBlank() }
         val suggestedBankName = knownSenderBankNames[normalizedSender]
         val senderIsKnown = senderValue in knownBankSenders || configuredBankName != null || suggestedBankName != null

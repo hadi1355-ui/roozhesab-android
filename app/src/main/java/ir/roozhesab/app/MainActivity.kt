@@ -47,11 +47,11 @@ class MainActivity : ComponentActivity() {
                 surfaceVariant = androidx.compose.ui.graphics.Color(0xFFF0ECF5),
                 outline = androidx.compose.ui.graphics.Color(0xFFCAC3D4)
             )
-            MaterialTheme(colorScheme = colors) { ExpenseScreen(store, settings, ::scanTodaySms, ::discoverSmsSenders) }
+            MaterialTheme(colorScheme = colors) { ExpenseScreen(store, settings, { mappings -> scanTodaySms(mappings, settings.excludedSenders()) }, ::discoverSmsSenders) }
         }
     }
 
-    private fun scanTodaySms(bankMappings: Map<String, String>): ScanResult {
+    private fun scanTodaySms(bankMappings: Map<String, String>, excludedSenders: Set<String>): ScanResult {
         val start = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
         val rows = mutableListOf<Triple<String?, String, Long>>()
         contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("address", "body", "date"), "date >= ?", arrayOf(start.toString()), "date ASC")?.use { c ->
@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
         rows.forEach { (sender, body, time) ->
             // Transfer detection is deliberately local to this SMS. Never discard a debit
             // because a different message happened to contain the same amount nearby in time.
-            val candidate = SmsExpenseParser.parseDebit(sender, body, time, bankMappings.keys, bankMappings) ?: run { ignored++; return@forEach }
+            val candidate = SmsExpenseParser.parseDebit(sender, body, time, bankMappings.keys, bankMappings, excludedSenders) ?: run { ignored++; return@forEach }
             val occurredAt = candidate.persianDate?.toTimestamp(candidate.timestamp) ?: candidate.timestamp
             if (store.upsertSms(candidate.amount, occurredAt, candidate.fingerprint, sender.orEmpty(), candidate.bankName)) added++ else ignored++
         }
@@ -86,6 +86,7 @@ data class ScanResult(val added: Int, val ignored: Int)
     var expenses by remember { mutableStateOf(store.all()) }
     var categories by remember { mutableStateOf(settings.categories()) }
     var banks by remember { mutableStateOf(settings.bankMappings()) }
+    var excludedSenders by remember { mutableStateOf(settings.excludedSenders()) }
     var showAdd by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var scanResult by remember { mutableStateOf<String?>(null) }
@@ -132,7 +133,7 @@ data class ScanResult(val added: Int, val ignored: Int)
         containerColor = MaterialTheme.colorScheme.background,
         topBar = { TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-            title = { Column { Text("روزحساب", fontWeight = FontWeight.Bold); Text("مدیریت هوشمند هزینه‌ها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+            title = { Column { Text("روزحساب", fontWeight = FontWeight.Bold); Text("مدیریت هزینه‌ها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
             actions = { TextButton(onClick = { showSettings = true }) { Text("تنظیمات") } }
         ) },
         floatingActionButton = { FloatingActionButton(onClick = { showAdd = true }) { Text("+") } }
@@ -149,19 +150,21 @@ data class ScanResult(val added: Int, val ignored: Int)
                 shadowElevation = 3.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(if (selectedTab == 0) "مجموع هزینه‌های امروز" else "مجموع هزینه‌های ${formatPersianDate(historyStart).substringBefore(' ')}", style = MaterialTheme.typography.titleSmall)
-                    Text(money(total), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(money(total), fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
                     Text("ریال  •  ${visibleExpenses.size} تراکنش", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .75f))
                 }
             }
             if (selectedTab == 0) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) {
                         val r = scan(banks); expenses = store.all(); scanResult = "${r.added} هزینه جدید ثبت شد؛ ${r.ignored} پیامک نادیده گرفته شد."
                     } else permission.launch(Manifest.permission.READ_SMS)
-                }, modifier = Modifier.fillMaxWidth()) { Text("بررسی پیامک‌های امروز") }
-                OutlinedButton(onClick = { showMonthly = true }, modifier = Modifier.fillMaxWidth()) { Text("گزارش ماه جاری") }
+                }, modifier = Modifier.weight(1f)) { Text("بررسی پیامک‌ها") }
+                OutlinedButton(onClick = { showMonthly = true }, modifier = Modifier.weight(1f)) { Text("گزارش ماهانه") }
+                }
             } else {
                 Text("مرور و ویرایش هزینه‌های روزهای گذشته", style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -187,7 +190,7 @@ data class ScanResult(val added: Int, val ignored: Int)
             }
             Text(if (selectedTab == 0) "هزینه‌های امروز" else "هزینه‌های ${formatPersianDate(historyStart).substringBefore(' ')}", fontWeight = FontWeight.Bold)
             if (visibleExpenses.isEmpty()) Text("هزینه‌ای برای این بخش ثبت نشده است.", modifier = Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(visibleExpenses, key = { it.id }) { e ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -229,11 +232,13 @@ data class ScanResult(val added: Int, val ignored: Int)
     if (showSettings) SettingsDialog(
         categories = categories,
         banks = banks,
+        excludedSenders = excludedSenders,
         discoverSenders = discoverSenders,
         onAddCategory = { settings.addCategory(it); categories = settings.categories() },
         onRemoveCategory = { settings.removeCategory(it); categories = settings.categories() },
         onSaveBank = { sender, name -> settings.saveBank(sender, name); banks = settings.bankMappings() },
         onRemoveBank = { settings.removeBank(it); banks = settings.bankMappings() },
+        onSetExcluded = { sender, excluded -> settings.setSenderExcluded(sender, excluded); excludedSenders = settings.excludedSenders() },
         onDismiss = { showSettings = false }
     )
     scanResult?.let { msg -> AlertDialog(onDismissRequest = { scanResult = null }, confirmButton = { TextButton(onClick = { scanResult = null }) { Text("باشه") } }, text = { Text(msg) }) }
@@ -296,9 +301,9 @@ data class ScanResult(val added: Int, val ignored: Int)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun SettingsDialog(
-    categories: List<String>, banks: Map<String, String>, discoverSenders: () -> List<String>,
+    categories: List<String>, banks: Map<String, String>, excludedSenders: Set<String>, discoverSenders: () -> List<String>,
     onAddCategory: (String) -> Unit, onRemoveCategory: (String) -> Unit,
-    onSaveBank: (String, String) -> Unit, onRemoveBank: (String) -> Unit, onDismiss: () -> Unit
+    onSaveBank: (String, String) -> Unit, onRemoveBank: (String) -> Unit, onSetExcluded: (String, Boolean) -> Unit, onDismiss: () -> Unit
 ) {
     var newCategory by remember { mutableStateOf("") }
     var senders by remember { mutableStateOf(emptyList<String>()) }
@@ -327,6 +332,17 @@ data class ScanResult(val added: Int, val ignored: Int)
             OutlinedTextField(bankName, { bankName = it }, label = { Text("نام بانک") }, singleLine = true)
             Button(onClick = { onSaveBank(selectedSender, bankName); bankName = "" }, enabled = selectedSender.isNotBlank() && bankName.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("ذخیره سرشماره بانک") }
             banks.forEach { (sender, name) -> Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(name); Text(sender, style = MaterialTheme.typography.bodySmall) }; TextButton(onClick = { onRemoveBank(sender) }) { Text("حذف") } } }
+            Divider()
+            Text("سرشماره‌های غیر بانکی", fontWeight = FontWeight.Bold)
+            Text("مانند میلی و سایر کیف‌پول‌ها؛ پیامک‌های این سرشماره‌ها در بررسی هزینه‌ها نادیده گرفته می‌شوند.", style = MaterialTheme.typography.bodySmall)
+            val knownSenders = (senders + banks.keys + excludedSenders).distinct()
+            knownSenders.forEach { sender ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(sender, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Checkbox(checked = sender in excludedSenders, onCheckedChange = { onSetExcluded(sender, it) })
+                    Text("غیربانکی", style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } })
 }

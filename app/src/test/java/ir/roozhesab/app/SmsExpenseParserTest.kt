@@ -137,4 +137,15 @@ class SmsExpenseParserTest {
     @Test fun identifiesTransferNoticeSeparately() {
         assertEquals(15_000_000L, SmsExpenseParser.isTransferNotice("محرمانه\nانتقال به\n606373*1536\n15,000,000\nرمز:61021"))
     }
+
+    @org.junit.Test
+    fun excludedNonBankSenderIsIgnored() {
+        val parsed = SmsExpenseParser.parseDebit(
+            sender = "MILLI",
+            body = "برداشت از حساب میلی مبلغ 500000-",
+            timestamp = 1764500000000L,
+            excludedSenders = setOf("MILLI")
+        )
+        org.junit.Assert.assertNull(parsed)
+    }
 }

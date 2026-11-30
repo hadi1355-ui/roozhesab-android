@@ -28,6 +28,16 @@ class SettingsStore(context: Context) {
             .filterValues { it.isNotBlank() }
     }
 
+    fun excludedSenders(): Set<String> = prefs.getStringSet(KEY_EXCLUDED_SENDERS, emptySet())?.toSet() ?: emptySet()
+
+    fun setSenderExcluded(sender: String, excluded: Boolean) {
+        val key = sender.trim()
+        if (key.isBlank()) return
+        val updated = excludedSenders().toMutableSet()
+        if (excluded) updated.add(key) else updated.remove(key)
+        prefs.edit().putStringSet(KEY_EXCLUDED_SENDERS, updated).apply()
+    }
+
     fun saveBank(sender: String, bankName: String) {
         val key = sender.trim()
         val name = bankName.trim()
@@ -39,6 +49,7 @@ class SettingsStore(context: Context) {
     companion object {
         private const val KEY_CATEGORIES = "expense_categories"
         private const val BANK_PREFIX = "bank_sender_"
+        private const val KEY_EXCLUDED_SENDERS = "excluded_sms_senders"
         val DEFAULT_CATEGORIES = listOf("خوراک و رستوران", "حمل‌ونقل", "خرید خانه", "قبوض و خدمات", "درمان", "تفریح", "پوشاک", "آموزش", "کارمزد بانکی", "سایر")
     }
 }
