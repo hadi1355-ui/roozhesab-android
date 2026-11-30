@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,7 +75,7 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return emptyList()
         val result = linkedSetOf<String>()
         contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("address"), null, null, "date DESC")?.use { c ->
-            while (c.moveToNext() && result.size < 80) c.getString(0)?.trim()?.takeIf { it.isNotBlank() }?.let(result::add)
+            while (c.moveToNext() && result.size < 300) c.getString(0)?.trim()?.takeIf { it.isNotBlank() }?.let(result::add)
         }
         return result.toList()
     }
@@ -310,8 +312,12 @@ data class ScanResult(val added: Int, val ignored: Int)
     var selectedSender by remember { mutableStateOf("") }
     var bankName by remember { mutableStateOf("") }
     var senderExpanded by remember { mutableStateOf(false) }
+    var manualExcludedSender by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("تنظیمات روزحساب") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Text("دسته‌بندی هزینه‌ها", fontWeight = FontWeight.Bold)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(newCategory, { newCategory = it }, Modifier.weight(1f), label = { Text("دسته جدید") }, singleLine = true)
@@ -319,9 +325,20 @@ data class ScanResult(val added: Int, val ignored: Int)
             }
             categories.forEach { cat -> Row(verticalAlignment = Alignment.CenterVertically) { Text(cat, Modifier.weight(1f)); TextButton(onClick = { onRemoveCategory(cat) }) { Text("حذف") } } }
             Divider()
+            Text("سرشماره‌های پیامک", fontWeight = FontWeight.Bold)
+            Text("ابتدا فهرست فرستنده‌های پیامک را بارگذاری کنید؛ همین فهرست برای تعیین سرشماره‌های بانکی و غیربانکی استفاده می‌شود.", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = {
+                senders = discoverSenders().distinct().sorted()
+                if (selectedSender.isBlank()) selectedSender = senders.firstOrNull().orEmpty()
+            }, modifier = Modifier.fillMaxWidth()) { Text("بارگذاری / به‌روزرسانی سرشماره‌ها") }
+            Text(
+                if (senders.isEmpty()) "فهرست خالی است؛ اگر هنوز مجوز پیامک نداده‌اید، ابتدا از صفحه اصلی «بررسی پیامک‌ها» را بزنید و مجوز را تأیید کنید."
+                else "${senders.size} سرشماره از پیامک‌ها پیدا شد.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Divider()
             Text("سرشماره بانک‌ها", fontWeight = FontWeight.Bold)
-            Text("فهرست سرشماره‌های موجود در پیامک‌ها را بخوانید و نام بانک را وارد کنید.", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(onClick = { senders = discoverSenders(); if (selectedSender.isBlank()) selectedSender = senders.firstOrNull().orEmpty() }, modifier = Modifier.fillMaxWidth()) { Text("نمایش سرشماره‌های پیامک‌ها") }
+            Text("برای فرستنده‌های بانکی، نام بانک را تعیین کنید.", style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(selectedSender, { selectedSender = it }, label = { Text("سرشماره پیامک (قابل ورود دستی)") }, singleLine = true)
             if (senders.isNotEmpty()) {
                 ExposedDropdownMenuBox(expanded = senderExpanded, onExpandedChange = { senderExpanded = !senderExpanded }) {
@@ -335,14 +352,33 @@ data class ScanResult(val added: Int, val ignored: Int)
             Divider()
             Text("سرشماره‌های غیر بانکی", fontWeight = FontWeight.Bold)
             Text("مانند میلی و سایر کیف‌پول‌ها؛ پیامک‌های این سرشماره‌ها در بررسی هزینه‌ها نادیده گرفته می‌شوند.", style = MaterialTheme.typography.bodySmall)
-            val knownSenders = (senders + banks.keys + excludedSenders).distinct()
+            OutlinedTextField(
+                value = manualExcludedSender,
+                onValueChange = { manualExcludedSender = it },
+                label = { Text("افزودن دستی سرشماره، مثلاً میلی") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(
+                onClick = {
+                    onSetExcluded(manualExcludedSender.trim(), true)
+                    manualExcludedSender = ""
+                },
+                enabled = manualExcludedSender.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("افزودن به فهرست غیربانکی‌ها") }
+            val knownSenders = (senders + banks.keys + excludedSenders).distinct().sorted()
+            if (knownSenders.isEmpty()) {
+                Text("برای دیدن سرشماره‌ها، دکمه بارگذاری بالاتر را بزنید یا یک سرشماره را دستی اضافه کنید.", style = MaterialTheme.typography.bodySmall)
+            }
             knownSenders.forEach { sender ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(sender, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Checkbox(checked = sender in excludedSenders, onCheckedChange = { onSetExcluded(sender, it) })
+                    Checkbox(checked = excludedSenders.any { it == sender }, onCheckedChange = { onSetExcluded(sender, it) })
                     Text("غیربانکی", style = MaterialTheme.typography.labelSmall)
                 }
             }
+            Text("علامت‌گذاری فقط روی اسکن‌های بعدی اثر می‌گذارد؛ هزینه‌های ثبت‌شده قبلی حذف نمی‌شوند.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } })
 }

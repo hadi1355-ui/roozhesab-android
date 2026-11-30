@@ -1,6 +1,7 @@
 package ir.roozhesab.app
 
 import java.security.MessageDigest
+import java.util.Locale
 
 /** Parses bank debit alerts. Any explicitly signed negative amount is retained for user review,
  * including transfer-labelled messages such as Bank Melli's "انتقال:511,000-" format. */
@@ -108,7 +109,7 @@ object SmsExpenseParser {
     }
 
 
-    private fun normalizeSender(value: String): String = normalizeDigits(value).filter { it.isLetterOrDigit() }
+    private fun normalizeSender(value: String): String = normalizeDigits(value).filter { it.isLetterOrDigit() }.lowercase(Locale.ROOT)
 
     // Commonly published sender IDs. Banks may change IDs by mobile operator or service;
     // user-defined Settings mappings always take precedence over this suggestion list.
