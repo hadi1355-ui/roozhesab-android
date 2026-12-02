@@ -2,6 +2,8 @@
     <uses-permission android:name="android.permission.READ_SMS" />
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_roozhesab"
+        android:roundIcon="@mipmap/ic_roozhesab"
         android:label="روزحساب"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false"

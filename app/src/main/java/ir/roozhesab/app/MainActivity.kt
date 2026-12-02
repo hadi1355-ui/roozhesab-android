@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = colors) {
                 ExpenseScreen(
                     store, settings,
-                    { mappings -> scanTodaySms(mappings, settings.excludedSenders()) },
+                    { from, until, mappings -> scanSmsRange(from, until, mappings) },
                     ::discoverSmsSenders,
                     darkMode,
                     { enabled -> settings.setDarkTheme(enabled); darkMode = enabled }
@@ -83,18 +83,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun scanTodaySms(bankMappings: Map<String, String>, excludedSenders: Set<String>): ScanResult {
-        val start = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+    private fun scanSmsRange(from: Long, until: Long, bankMappings: Map<String, String>): ScanResult {
+        val excluded = settings.excludedSenders()
         val rows = mutableListOf<Triple<String?, String, Long>>()
-        contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("address", "body", "date"), "date >= ?", arrayOf(start.toString()), "date ASC")?.use { c ->
+        contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            arrayOf("address", "body", "date"),
+            "date >= ? AND date < ?",
+            arrayOf(from.toString(), until.toString()),
+            "date ASC"
+        )?.use { c ->
             while (c.moveToNext()) rows += Triple(c.getString(0), c.getString(1) ?: "", c.getLong(2))
         }
         var added = 0
         var ignored = 0
         rows.forEach { (sender, body, time) ->
-            // Transfer detection is deliberately local to this SMS. Never discard a debit
-            // because a different message happened to contain the same amount nearby in time.
-            val candidate = SmsExpenseParser.parseDebit(sender, body, time, bankMappings.keys, bankMappings, excludedSenders) ?: run { ignored++; return@forEach }
+            val candidate = SmsExpenseParser.parseDebit(sender, body, time, bankMappings.keys, bankMappings, excluded)
+                ?: run { ignored++; return@forEach }
             val occurredAt = candidate.persianDate?.toTimestamp(candidate.timestamp) ?: candidate.timestamp
             if (store.upsertSms(candidate.amount, occurredAt, candidate.fingerprint, sender.orEmpty(), candidate.bankName)) added++ else ignored++
         }
@@ -103,12 +108,22 @@ class MainActivity : ComponentActivity() {
 
     private fun discoverSmsSenders(): List<String> {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return emptyList()
+        val mappings = settings.bankMappings()
+        val excluded = settings.excludedSenders()
         val result = linkedSetOf<String>()
-        contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("address"), null, null, "date DESC")?.use { c ->
-            while (c.moveToNext() && result.size < 300) c.getString(0)?.trim()?.takeIf { it.isNotBlank() }?.let(result::add)
+        contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("address", "body", "date"), null, null, "date DESC")?.use { c ->
+            while (c.moveToNext() && result.size < 300) {
+                val sender = c.getString(0)?.trim().orEmpty()
+                val body = c.getString(1).orEmpty()
+                val timestamp = c.getLong(2)
+                if (sender.isNotBlank() && SmsExpenseParser.parseDebit(sender, body, timestamp, mappings.keys, mappings, excluded) != null) {
+                    result.add(sender)
+                }
+            }
         }
         return result.toList()
     }
+
 }
 
 data class ScanResult(val added: Int, val ignored: Int)
@@ -116,7 +131,7 @@ data class ScanResult(val added: Int, val ignored: Int)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ExpenseScreen(
     store: ExpenseStore, settings: SettingsStore,
-    scan: (Map<String, String>) -> ScanResult,
+    scan: (Long, Long, Map<String, String>) -> ScanResult,
     discoverSenders: () -> List<String>,
     darkMode: Boolean,
     onToggleTheme: (Boolean) -> Unit
@@ -131,10 +146,7 @@ data class ScanResult(val added: Int, val ignored: Int)
     var showMonthly by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var historyDate by remember {
-        mutableLongStateOf(PersianCalendar().apply {
-            timeInMillis = System.currentTimeMillis()
-            add(PersianCalendar.DAY_OF_MONTH, -1)
-        }.timeInMillis)
+        mutableLongStateOf(PersianCalendar().apply { timeInMillis = System.currentTimeMillis(); add(PersianCalendar.DAY_OF_MONTH, -1) }.timeInMillis)
     }
     val initialHistoryCalendar = remember { PersianCalendar().apply { timeInMillis = historyDate } }
     var historyYear by remember { mutableStateOf(initialHistoryCalendar.get(PersianCalendar.YEAR).toString()) }
@@ -144,18 +156,23 @@ data class ScanResult(val added: Int, val ignored: Int)
     var pendingDelete by remember { mutableStateOf<ExpenseStore.Expense?>(null) }
     var pendingEdit by remember { mutableStateOf<ExpenseStore.Expense?>(null) }
     val context = LocalContext.current
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) { val r = scan(banks); expenses = store.all(); scanResult = "${r.added} هزینه جدید ثبت شد؛ ${r.ignored} پیامک نادیده گرفته شد." }
-        else scanResult = "مجوز پیامک داده نشد؛ هیچ پیامی خوانده نشد."
-    }
     val today = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY,0); set(Calendar.MINUTE,0); set(Calendar.SECOND,0); set(Calendar.MILLISECOND,0) }.timeInMillis
     val tomorrow = Calendar.getInstance().apply { timeInMillis = today; add(Calendar.DAY_OF_MONTH, 1) }.timeInMillis
     val historyStart = PersianCalendar().apply {
         timeInMillis = historyDate
-        set(PersianCalendar.HOUR_OF_DAY, 0); set(PersianCalendar.MINUTE, 0)
-        set(PersianCalendar.SECOND, 0); set(PersianCalendar.MILLISECOND, 0)
+        set(PersianCalendar.HOUR_OF_DAY, 0); set(PersianCalendar.MINUTE, 0); set(PersianCalendar.SECOND, 0); set(PersianCalendar.MILLISECOND, 0)
     }.timeInMillis
     val historyEnd = PersianCalendar().apply { timeInMillis = historyStart; add(PersianCalendar.DAY_OF_MONTH, 1) }.timeInMillis
+    val scanStart = if (selectedTab == 0) today else historyStart
+    val scanEnd = if (selectedTab == 0) tomorrow else historyEnd
+    fun runScan() {
+        val result = scan(scanStart, scanEnd, banks)
+        expenses = store.all()
+        scanResult = "${result.added} هزینه جدید ثبت شد؛ ${result.ignored} پیامک نادیده گرفته شد."
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) runScan() else scanResult = "مجوز پیامک داده نشد؛ هیچ پیامی خوانده نشد."
+    }
     fun setHistoryDate(value: Long) {
         historyDate = value
         val c = PersianCalendar().apply { timeInMillis = value }
@@ -169,86 +186,100 @@ data class ScanResult(val added: Int, val ignored: Int)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        topBar = { TopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-            title = { Column { Text("روزحساب", fontWeight = FontWeight.Bold); Text("مدیریت هزینه‌ها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-            actions = {
-                TextButton(onClick = { onToggleTheme(!darkMode) }) { Text(if (darkMode) "روشن" else "تیره") }
-                TextButton(onClick = { showSettings = true }) { Text("تنظیمات") }
-            }
-        ) },
-        floatingActionButton = { FloatingActionButton(onClick = { showAdd = true }) { Text("+") } }
+        topBar = {
+            TopAppBar(
+                modifier = Modifier.heightIn(min = 52.dp),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        BrandMark(Modifier.size(34.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                            Text("روزحساب", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Text("مدیریت هزینه‌های شخصی", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                },
+                actions = {
+                    IconTextAction(if (darkMode) "☀" else "☾", if (darkMode) "روشن" else "تیره") { onToggleTheme(!darkMode) }
+                    TextButton(onClick = { showSettings = true }) { Text("تنظیمات") }
+                }
+            )
+        }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("امروز") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("تاریخچه") })
+        Column(
+            Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Primary actions stay above the list; no bottom FAB consumes list height.
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = { if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) runScan() else permission.launch(Manifest.permission.READ_SMS) },
+                    modifier = Modifier.weight(1.15f).height(42.dp), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+                ) { Text(if (selectedTab == 0) "بررسی پیامک" else "بررسی این روز", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                OutlinedButton(
+                    onClick = { selectedTab = if (selectedTab == 0) 1 else 0 }, modifier = Modifier.weight(.85f).height(42.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) { Text(if (selectedTab == 0) "تاریخچه" else "امروز", style = MaterialTheme.typography.labelMedium) }
+                OutlinedButton(
+                    onClick = { showAdd = true }, modifier = Modifier.weight(1f).height(42.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) { Text("＋ افزودن هزینه", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
             }
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                shape = RoundedCornerShape(26.dp),
-                shadowElevation = 3.dp,
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(if (selectedTab == 0) "مجموع هزینه‌های امروز" else "مجموع هزینه‌های ${formatPersianDate(historyStart).substringBefore(' ')}", style = MaterialTheme.typography.titleSmall)
-                    Text(money(total), fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("ریال  •  ${visibleExpenses.size} تراکنش", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .75f))
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(if (selectedTab == 0) "مجموع هزینه‌های امروز" else "مجموع هزینه‌های ${formatPersianDate(historyStart).substringBefore(' ')}", style = MaterialTheme.typography.labelMedium)
+                        Text(money(total), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Text("${visibleExpenses.size} تراکنش", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = .8f))
                 }
             }
-            if (selectedTab == 0) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) {
-                        val r = scan(banks); expenses = store.all(); scanResult = "${r.added} هزینه جدید ثبت شد؛ ${r.ignored} پیامک نادیده گرفته شد."
-                    } else permission.launch(Manifest.permission.READ_SMS)
-                }, modifier = Modifier.weight(1f)) { Text("بررسی پیامک‌ها") }
-                OutlinedButton(onClick = { showMonthly = true }, modifier = Modifier.weight(1f)) { Text("گزارش ماهانه") }
+            if (selectedTab == 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(historyYear, { historyYear = it.filter(Char::isDigit) }, Modifier.weight(1.15f), label = { Text("سال") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, textStyle = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(historyMonth, { historyMonth = it.filter(Char::isDigit) }, Modifier.weight(.8f), label = { Text("ماه") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, textStyle = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(historyDay, { historyDay = it.filter(Char::isDigit) }, Modifier.weight(.8f), label = { Text("روز") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, textStyle = MaterialTheme.typography.bodySmall)
+                    IconButton(onClick = { val d = persianDateTimestamp(historyYear, historyMonth, historyDay); if (d == null) historyDateError = true else setHistoryDate(d) }) { Text("✓", fontWeight = FontWeight.Bold) }
+                }
+                if (historyDateError) Text("تاریخ شمسی معتبر نیست.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { val c = PersianCalendar().apply { timeInMillis = historyStart; add(PersianCalendar.DAY_OF_MONTH, -1) }; setHistoryDate(c.timeInMillis) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("روز قبل") }
+                    TextButton(onClick = { val c = PersianCalendar().apply { timeInMillis = historyStart; add(PersianCalendar.DAY_OF_MONTH, 1) }; setHistoryDate(c.timeInMillis) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("روز بعد") }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (selectedTab == 0) "هزینه‌های امروز" else "هزینه‌های روز انتخاب‌شده", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.weight(1f))
+                if (selectedTab == 1) TextButton(onClick = { showMonthly = true }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("گزارش ماهانه") }
+            }
+            if (visibleExpenses.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("هزینه‌ای برای این روز ثبت نشده است.", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
             } else {
-                Text("مرور و ویرایش هزینه‌های روزهای گذشته", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(historyYear, { historyYear = it.filter(Char::isDigit) }, Modifier.weight(1.2f), label = { Text("سال") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(historyMonth, { historyMonth = it.filter(Char::isDigit) }, Modifier.weight(0.8f), label = { Text("ماه") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(historyDay, { historyDay = it.filter(Char::isDigit) }, Modifier.weight(0.8f), label = { Text("روز") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                }
-                Button(onClick = {
-                    val selected = persianDateTimestamp(historyYear, historyMonth, historyDay)
-                    if (selected == null) historyDateError = true else setHistoryDate(selected)
-                }, modifier = Modifier.fillMaxWidth()) { Text("نمایش هزینه‌های این تاریخ") }
-                if (historyDateError) Text("تاریخ شمسی معتبر نیست.", color = MaterialTheme.colorScheme.error)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = {
-                        val c = PersianCalendar().apply { timeInMillis = historyStart; add(PersianCalendar.DAY_OF_MONTH, -1) }
-                        setHistoryDate(c.timeInMillis)
-                    }) { Text("روز قبل") }
-                    TextButton(onClick = {
-                        val c = PersianCalendar().apply { timeInMillis = historyStart; add(PersianCalendar.DAY_OF_MONTH, 1) }
-                        setHistoryDate(c.timeInMillis)
-                    }) { Text("روز بعد") }
-                }
-            }
-            Text(if (selectedTab == 0) "هزینه‌های امروز" else "هزینه‌های ${formatPersianDate(historyStart).substringBefore(' ')}", fontWeight = FontWeight.Bold)
-            if (visibleExpenses.isEmpty()) Text("هزینه‌ای برای این بخش ثبت نشده است.", modifier = Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center)
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(visibleExpenses, key = { it.id }) { e ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                    ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(e.bankName.ifBlank { e.sender.ifBlank { e.note } }, fontWeight = FontWeight.SemiBold)
-                                if (e.note.isNotBlank() && (e.bankName.isNotBlank() || e.sender.isNotBlank())) Text(e.note, style = MaterialTheme.typography.bodySmall)
-                                Text("${e.category} • ${formatPersianDate(e.occurredAt)}", style = MaterialTheme.typography.bodySmall)
-                                Text(money(e.amount), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                TextButton(onClick = { pendingEdit = e }) { Text(if (e.category == "نیازمند دسته‌بندی") "انتخاب دسته" else "ویرایش") }
-                                TextButton(onClick = { pendingDelete = e }) { Text("حذف") }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
+                    items(visibleExpenses, key = { it.id }) { e ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                        ) {
+                            Row(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(e.bankName.ifBlank { e.sender.ifBlank { e.note } }, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                                    if (e.note.isNotBlank() && (e.bankName.isNotBlank() || e.sender.isNotBlank())) Text(e.note, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    Text("${e.category} • ${formatPersianDate(e.occurredAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(money(e.amount), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                    Row {
+                                        TextButton(onClick = { pendingEdit = e }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text("ویرایش", style = MaterialTheme.typography.labelSmall) }
+                                        TextButton(onClick = { pendingDelete = e }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text("حذف", style = MaterialTheme.typography.labelSmall) }
+                                    }
+                                }
                             }
                         }
                     }
@@ -271,10 +302,7 @@ data class ScanResult(val added: Int, val ignored: Int)
         AlertDialog(onDismissRequest = { showMonthly = false }, title = { Text("گزارش ماه جاری") }, text = { Text("مجموع هزینه: ${money(monthItems.sumOf { it.amount })}\nتعداد: ${monthItems.size}\n\n${categorySummary.ifBlank { "هزینه‌ای ثبت نشده است." }}\n\nتمام مبالغ به ریال است.") }, confirmButton = { TextButton(onClick = { showMonthly = false }) { Text("بستن") } })
     }
     if (showSettings) SettingsDialog(
-        categories = categories,
-        banks = banks,
-        excludedSenders = excludedSenders,
-        discoverSenders = discoverSenders,
+        categories = categories, banks = banks, excludedSenders = excludedSenders, discoverSenders = discoverSenders,
         onAddCategory = { settings.addCategory(it); categories = settings.categories() },
         onRemoveCategory = { settings.removeCategory(it); categories = settings.categories() },
         onSaveBank = { sender, name -> settings.saveBank(sender, name); banks = settings.bankMappings() },
@@ -283,6 +311,23 @@ data class ScanResult(val added: Int, val ignored: Int)
         onDismiss = { showSettings = false }
     )
     scanResult?.let { msg -> AlertDialog(onDismissRequest = { scanResult = null }, confirmButton = { TextButton(onClick = { scanResult = null }) { Text("باشه") } }, text = { Text(msg) }) }
+}
+
+@Composable private fun BrandMark(modifier: Modifier = Modifier) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primary) {
+        Box(contentAlignment = Alignment.Center) {
+            Text("ر", color = MaterialTheme.colorScheme.onPrimary, fontSize = 23.sp, fontWeight = FontWeight.Black)
+            Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(7.dp), contentAlignment = Alignment.Center) {
+                Surface(Modifier.size(7.dp), shape = RoundedCornerShape(50), color = Color(0xFF55D6CC)) {}
+            }
+        }
+    }
+}
+
+@Composable private fun IconTextAction(symbol: String, label: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 5.dp)) {
+        Text("$symbol $label", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -346,80 +391,72 @@ data class ScanResult(val added: Int, val ignored: Int)
     onAddCategory: (String) -> Unit, onRemoveCategory: (String) -> Unit,
     onSaveBank: (String, String) -> Unit, onRemoveBank: (String) -> Unit, onSetExcluded: (String, Boolean) -> Unit, onDismiss: () -> Unit
 ) {
+    var tab by remember { mutableIntStateOf(0) }
     var newCategory by remember { mutableStateOf("") }
     var senders by remember { mutableStateOf(emptyList<String>()) }
     var selectedSender by remember { mutableStateOf("") }
     var bankName by remember { mutableStateOf("") }
     var senderExpanded by remember { mutableStateOf(false) }
     var manualExcludedSender by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("تنظیمات روزحساب") }, text = {
-        Column(
-            modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("دسته‌بندی هزینه‌ها", fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(newCategory, { newCategory = it }, Modifier.weight(1f), label = { Text("دسته جدید") }, singleLine = true)
-                TextButton(onClick = { onAddCategory(newCategory); newCategory = "" }) { Text("افزودن") }
-            }
-            categories.forEach { cat -> Row(verticalAlignment = Alignment.CenterVertically) { Text(cat, Modifier.weight(1f)); TextButton(onClick = { onRemoveCategory(cat) }) { Text("حذف") } } }
-            Divider()
-            Text("سرشماره‌های پیامک", fontWeight = FontWeight.Bold)
-            Text("ابتدا فهرست فرستنده‌های پیامک را بارگذاری کنید؛ همین فهرست برای تعیین سرشماره‌های بانکی و غیربانکی استفاده می‌شود.", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(onClick = {
-                senders = discoverSenders().distinct().sorted()
-                if (selectedSender.isBlank()) selectedSender = senders.firstOrNull().orEmpty()
-            }, modifier = Modifier.fillMaxWidth()) { Text("بارگذاری / به‌روزرسانی سرشماره‌ها") }
-            Text(
-                if (senders.isEmpty()) "فهرست خالی است؛ اگر هنوز مجوز پیامک نداده‌اید، ابتدا از صفحه اصلی «بررسی پیامک‌ها» را بزنید و مجوز را تأیید کنید."
-                else "${senders.size} سرشماره از پیامک‌ها پیدا شد.",
-                style = MaterialTheme.typography.bodySmall
-            )
-            Divider()
-            Text("سرشماره بانک‌ها", fontWeight = FontWeight.Bold)
-            Text("برای فرستنده‌های بانکی، نام بانک را تعیین کنید.", style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(selectedSender, { selectedSender = it }, label = { Text("سرشماره پیامک (قابل ورود دستی)") }, singleLine = true)
-            if (senders.isNotEmpty()) {
-                ExposedDropdownMenuBox(expanded = senderExpanded, onExpandedChange = { senderExpanded = !senderExpanded }) {
-                    OutlinedTextField(value = "انتخاب از فهرست سرشماره‌ها", onValueChange = {}, readOnly = true, label = { Text("فهرست پیامک‌های دریافتی") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(senderExpanded) }, modifier = Modifier.menuAnchor().fillMaxWidth())
-                    ExposedDropdownMenu(expanded = senderExpanded, onDismissRequest = { senderExpanded = false }) { senders.forEach { s -> DropdownMenuItem(text = { Text(s) }, onClick = { selectedSender = s; senderExpanded = false }) } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("تنظیمات روزحساب") },
+        text = {
+            Column(Modifier.heightIn(max = 540.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
+                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("دسته‌بندی") })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("بانک‌ها") })
+                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("غیربانکی") })
+                }
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    when (tab) {
+                        0 -> {
+                            Text("دسته‌بندی هزینه‌ها", fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(newCategory, { newCategory = it }, Modifier.weight(1f), label = { Text("دسته جدید") }, singleLine = true)
+                                TextButton(onClick = { onAddCategory(newCategory); newCategory = "" }, enabled = newCategory.isNotBlank()) { Text("افزودن") }
+                            }
+                            categories.forEach { cat -> Row(verticalAlignment = Alignment.CenterVertically) { Text(cat, Modifier.weight(1f)); TextButton(onClick = { onRemoveCategory(cat) }) { Text("حذف") } } }
+                        }
+                        1 -> {
+                            Text("سرشماره‌های بانکی", fontWeight = FontWeight.Bold)
+                            Text("فقط فرستنده‌هایی که پیامک برداشت قابل‌شناسایی دارند در فهرست کشف‌شده نمایش داده می‌شوند.", style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = { senders = discoverSenders().distinct().sorted(); if (selectedSender.isBlank()) selectedSender = senders.firstOrNull().orEmpty() }, modifier = Modifier.fillMaxWidth()) { Text("بارگذاری سرشماره‌های تراکنشی") }
+                            Text(if (senders.isEmpty()) "هنوز سرشماره تراکنشی پیدا نشده است؛ مجوز پیامک و وجود پیامک برداشت را بررسی کنید." else "${senders.size} سرشماره دارای تراکنش پیدا شد.", style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(selectedSender, { selectedSender = it }, label = { Text("سرشماره (قابل ورود دستی)") }, singleLine = true)
+                            if (senders.isNotEmpty()) {
+                                ExposedDropdownMenuBox(expanded = senderExpanded, onExpandedChange = { senderExpanded = !senderExpanded }) {
+                                    OutlinedTextField(value = "انتخاب سرشماره کشف‌شده", onValueChange = {}, readOnly = true, label = { Text("فهرست تراکنشی‌ها") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(senderExpanded) }, modifier = Modifier.menuAnchor().fillMaxWidth())
+                                    ExposedDropdownMenu(expanded = senderExpanded, onDismissRequest = { senderExpanded = false }) { senders.forEach { item -> DropdownMenuItem(text = { Text(item) }, onClick = { selectedSender = item; senderExpanded = false }) } }
+                                }
+                            }
+                            OutlinedTextField(bankName, { bankName = it }, label = { Text("نام بانک یا مؤسسه") }, singleLine = true)
+                            Button(onClick = { onSaveBank(selectedSender, bankName); bankName = "" }, enabled = selectedSender.isNotBlank() && bankName.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("ذخیره سرشماره بانکی") }
+                            banks.forEach { (sender, name) -> Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(name); Text(sender, style = MaterialTheme.typography.bodySmall) }; TextButton(onClick = { onRemoveBank(sender) }) { Text("حذف") } } }
+                        }
+                        else -> {
+                            Text("سرشماره‌های غیر بانکی", fontWeight = FontWeight.Bold)
+                            Text("میلی، کیف‌پول‌ها و فرستنده‌های اطلاع‌رسانی را اینجا علامت بزنید تا پیامک‌هایشان در اسکن هزینه نادیده گرفته شود.", style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = { senders = discoverSenders().distinct().sorted() }, modifier = Modifier.fillMaxWidth()) { Text("به‌روزرسانی فهرست تراکنشی‌ها") }
+                            OutlinedTextField(manualExcludedSender, { manualExcludedSender = it }, label = { Text("افزودن دستی سرشماره") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Button(onClick = { onSetExcluded(manualExcludedSender.trim(), true); manualExcludedSender = "" }, enabled = manualExcludedSender.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("افزودن به غیربانکی‌ها") }
+                            val knownSenders = (senders + banks.keys + excludedSenders).distinct().sorted()
+                            if (knownSenders.isEmpty()) Text("فهرست خالی است؛ سرشماره را دستی اضافه کنید یا فهرست تراکنشی‌ها را بارگذاری کنید.", style = MaterialTheme.typography.bodySmall)
+                            knownSenders.forEach { sender ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(sender, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                    Checkbox(checked = excludedSenders.any { it == sender }, onCheckedChange = { onSetExcluded(sender, it) })
+                                    Text("غیربانکی", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Text("این انتخاب از اسکن بعدی اعمال می‌شود و هزینه‌های قبلی را خودکار حذف نمی‌کند.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
-            OutlinedTextField(bankName, { bankName = it }, label = { Text("نام بانک") }, singleLine = true)
-            Button(onClick = { onSaveBank(selectedSender, bankName); bankName = "" }, enabled = selectedSender.isNotBlank() && bankName.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("ذخیره سرشماره بانک") }
-            banks.forEach { (sender, name) -> Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(name); Text(sender, style = MaterialTheme.typography.bodySmall) }; TextButton(onClick = { onRemoveBank(sender) }) { Text("حذف") } } }
-            Divider()
-            Text("سرشماره‌های غیر بانکی", fontWeight = FontWeight.Bold)
-            Text("مانند میلی و سایر کیف‌پول‌ها؛ پیامک‌های این سرشماره‌ها در بررسی هزینه‌ها نادیده گرفته می‌شوند.", style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(
-                value = manualExcludedSender,
-                onValueChange = { manualExcludedSender = it },
-                label = { Text("افزودن دستی سرشماره، مثلاً میلی") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Button(
-                onClick = {
-                    onSetExcluded(manualExcludedSender.trim(), true)
-                    manualExcludedSender = ""
-                },
-                enabled = manualExcludedSender.isNotBlank(),
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("افزودن به فهرست غیربانکی‌ها") }
-            val knownSenders = (senders + banks.keys + excludedSenders).distinct().sorted()
-            if (knownSenders.isEmpty()) {
-                Text("برای دیدن سرشماره‌ها، دکمه بارگذاری بالاتر را بزنید یا یک سرشماره را دستی اضافه کنید.", style = MaterialTheme.typography.bodySmall)
-            }
-            knownSenders.forEach { sender ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(sender, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Checkbox(checked = excludedSenders.any { it == sender }, onCheckedChange = { onSetExcluded(sender, it) })
-                    Text("غیربانکی", style = MaterialTheme.typography.labelSmall)
-                }
-            }
-            Text("علامت‌گذاری فقط روی اسکن‌های بعدی اثر می‌گذارد؛ هزینه‌های ثبت‌شده قبلی حذف نمی‌شوند.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }, confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } })
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } }
+    )
 }
 
 private fun amountDigits(value: String): String = SmsExpenseParser.normalizeDigits(value).filter { it in '0'..'9' }
