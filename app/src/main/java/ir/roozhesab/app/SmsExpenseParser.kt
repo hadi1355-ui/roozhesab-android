@@ -21,7 +21,7 @@ object SmsExpenseParser {
     private val amountToken = Regex("(?<![0-9])([0-9][0-9,٬،]{2,})")
     private val leadingNegative = Regex("(?<![0-9])[-−﹣－]\\s*([0-9][0-9,٬، ]*[0-9]|[0-9]{4,})(?![0-9])")
     private val trailingNegative = Regex("(?<![0-9])([0-9][0-9,٬، ]*[0-9]|[0-9]{4,})\\s*[-−﹣－](?![0-9])")
-    private val datePattern = Regex("(?<![0-9])(?:(\\d{4})/)?(\\d{1,2})/(\\d{1,2})(?:[-_ T\\r\\n]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?")
+    private val datePattern = Regex("(?<![0-9])(?:(\\d{4})/)?(\\d{1,2})/(\\d{1,2})(?:[_ T\\r\\n]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?")
     private val bankMarker = "10.6461472.1"
     private val debitWord = Regex("برداشت|خرید|پرداخت قبض|پرداخت قسط|کارمزد")
     private val otpWords = listOf("رمز پویا", "رمز یکبار مصرف", "کد تایید", "کد تأیید", "رمز:", "رمز :")
@@ -97,16 +97,6 @@ object SmsExpenseParser {
     }
 
     private fun findExplicitPositiveDebitAmount(text: String): Long? {
-        // Some bank transaction alerts describe a completed payment without a minus sign,
-        // e.g. "پرداخت شما ... به مبلغ 341000 ... با موفقیت انجام شد". Accept this
-        // narrowly-defined success wording; do not accept generic "پرداخت مبلغ" notices.
-        val successfulPayment = Regex("پرداخت\\s+شما.*به\\s+مبلغ.*با\\s+موفقیت\\s+انجام\\s+شد", RegexOption.DOT_MATCHES_ALL)
-        if (successfulPayment.containsMatchIn(text)) {
-            val afterAmountWord = text.substringAfter("مبلغ", "")
-            val raw = amountToken.find(afterAmountWord)?.groupValues?.get(1)
-            raw?.replace(",", "")?.replace(" ", "")?.toLongOrNull()?.let { if (it > 0) return it }
-        }
-
         for (line in text.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.contains("مانده") || !debitWord.containsMatchIn(trimmed)) continue
