@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.nio.ByteBuffer
@@ -30,7 +32,7 @@ class ExpenseStore(context: Context) : SQLiteOpenHelper(context, "roozhesab.db",
 
     data class Expense(
         val id: Long, val amount: Long, val category: String, val note: String,
-        val occurredAt: Long, val bankName: String = "", val sender: String = ""
+        val occurredAt: Long, val bankName: String = "", val sender: String = "", val fingerprint: String? = null
     )
 
     @Synchronized fun insert(amount: Long, category: String, note: String, at: Long, fingerprint: String? = null): Boolean {
@@ -81,17 +83,83 @@ class ExpenseStore(context: Context) : SQLiteOpenHelper(context, "roozhesab.db",
 
     @Synchronized fun all(): List<Expense> {
         val result = mutableListOf<Expense>()
-        readableDatabase.rawQuery("SELECT id,amount,category,note,occurred_at,bank_name,sender FROM expenses ORDER BY occurred_at DESC", null).use { c ->
+        readableDatabase.rawQuery("SELECT id,amount,category,note,occurred_at,bank_name,sender,fingerprint FROM expenses ORDER BY occurred_at DESC", null).use { c ->
             while (c.moveToNext()) {
                 result += Expense(
                     c.getLong(0), crypto.decrypt(c.getBlob(1)).toLong(), crypto.decrypt(c.getBlob(2)),
                     crypto.decrypt(c.getBlob(3)), c.getLong(4),
                     c.getBlob(5)?.let { crypto.decrypt(it) }.orEmpty(),
-                    c.getBlob(6)?.let { crypto.decrypt(it) }.orEmpty()
+                    c.getBlob(6)?.let { crypto.decrypt(it) }.orEmpty(),
+                    c.getString(7)
                 )
             }
         }
         return result
+    }
+
+
+    /** Replace all local records after a user-confirmed restore from a validated backup. */
+    @Synchronized fun replaceAll(items: List<Expense>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("expenses", null, null)
+            items.forEach { item ->
+                require(item.amount > 0 && item.occurredAt > 0)
+                val values = ContentValues().apply {
+                    if (item.id > 0) put("id", item.id)
+                    put("amount", crypto.encrypt(item.amount.toString()))
+                    put("category", crypto.encrypt(item.category))
+                    put("note", crypto.encrypt(item.note))
+                    put("occurred_at", item.occurredAt)
+                    if (item.fingerprint != null) put("fingerprint", item.fingerprint)
+                    if (item.bankName.isNotBlank()) put("bank_name", crypto.encrypt(item.bankName))
+                    if (item.sender.isNotBlank()) put("sender", crypto.encrypt(item.sender))
+                }
+                db.insertOrThrow("expenses", null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /** Portable JSON backup. The exported file is readable and must be kept private. */
+    @Synchronized fun exportBackup(settings: SettingsStore): String {
+        val root = JSONObject().put("format", "kartban-backup").put("formatVersion", 1)
+            .put("createdAt", System.currentTimeMillis())
+        val rows = JSONArray()
+        all().forEach { item ->
+            rows.put(JSONObject().put("id", item.id).put("amount", item.amount)
+                .put("category", item.category).put("note", item.note)
+                .put("occurredAt", item.occurredAt).put("bankName", item.bankName)
+                .put("sender", item.sender).put("fingerprint", item.fingerprint ?: JSONObject.NULL))
+        }
+        root.put("expenses", rows).put("settings", settings.toBackupJson())
+        return root.toString(2)
+    }
+
+    /** Validate the entire file before replacing data; returns the restored expense count. */
+    @Synchronized fun importBackup(raw: String, settings: SettingsStore): Int {
+        require(raw.length <= 25_000_000) { "حجم فایل پشتیبان بیش از حد مجاز است." }
+        val root = JSONObject(raw)
+        require(root.optString("format") == "kartban-backup" && root.optInt("formatVersion") == 1) { "قالب فایل پشتیبان معتبر نیست." }
+        val rows = root.getJSONArray("expenses")
+        require(rows.length() <= 100000) { "تعداد رکوردهای فایل غیرعادی است." }
+        val parsed = ArrayList<Expense>(rows.length())
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            val amount = row.getLong("amount")
+            val at = row.getLong("occurredAt")
+            require(amount > 0 && at > 0) { "اطلاعات یکی از هزینه‌ها معتبر نیست." }
+            val restoredId = row.optLong("id", 0)
+            require(restoredId >= 0) { "شناسه یکی از هزینه‌ها معتبر نیست." }
+            val fp = if (row.isNull("fingerprint")) null else row.optString("fingerprint").takeIf { it.isNotBlank() }
+            parsed += Expense(restoredId, amount, row.optString("category", "سایر"),
+                row.optString("note", ""), at, row.optString("bankName", ""), row.optString("sender", ""), fp)
+        }
+        val settingsJson = root.optJSONObject("settings") ?: JSONObject()
+        replaceAll(parsed)
+        settings.restoreFromBackup(settingsJson)
+        return parsed.size
     }
 
     @Synchronized fun delete(id: Long) { writableDatabase.delete("expenses", "id=?", arrayOf(id.toString())) }

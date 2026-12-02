@@ -1,6 +1,8 @@
 package ir.roozhesab.app
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Small preferences store for editable categories and bank sender-prefix mappings. */
 class SettingsStore(context: Context) {
@@ -52,6 +54,37 @@ class SettingsStore(context: Context) {
     }
 
     fun removeBank(sender: String) { prefs.edit().remove(BANK_PREFIX + sender).apply() }
+
+
+    fun toBackupJson(): JSONObject = JSONObject().apply {
+        put("darkTheme", isDarkTheme())
+        put("categories", JSONArray(categories()))
+        val bankJson = JSONObject()
+        bankMappings().forEach { (sender, name) -> bankJson.put(sender, name) }
+        put("banks", bankJson)
+        put("excludedSenders", JSONArray(excludedSenders().toList()))
+    }
+
+    fun restoreFromBackup(json: JSONObject) {
+        val restoredCategories = json.optJSONArray("categories")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }.toSet()
+        }?.ifEmpty { DEFAULT_CATEGORIES.toSet() } ?: DEFAULT_CATEGORIES.toSet()
+        val restoredBanks = json.optJSONObject("banks")
+        val restoredExcluded = json.optJSONArray("excludedSenders")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }.toSet()
+        } ?: emptySet()
+        val editor = prefs.edit().clear()
+            .putBoolean(KEY_DARK_THEME, json.optBoolean("darkTheme", false))
+            .putStringSet(KEY_CATEGORIES, restoredCategories)
+            .putStringSet(KEY_EXCLUDED_SENDERS, restoredExcluded)
+        if (restoredBanks != null) {
+            restoredBanks.keys().forEach { key ->
+                val value = restoredBanks.optString(key)
+                if (key.isNotBlank() && value.isNotBlank()) editor.putString(BANK_PREFIX + key, value)
+            }
+        }
+        editor.apply()
+    }
 
     companion object {
         private const val KEY_DARK_THEME = "dark_theme_enabled"

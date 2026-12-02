@@ -205,6 +205,35 @@ data class ScanResult(val added: Int, val ignored: Int)
     var pendingDelete by remember { mutableStateOf<ExpenseStore.Expense?>(null) }
     var pendingEdit by remember { mutableStateOf<ExpenseStore.Expense?>(null) }
     val context = LocalContext.current
+    val backupScope = rememberCoroutineScope()
+    var pendingBackupRestore by remember { mutableStateOf<String?>(null) }
+    val exportBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            backupScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(store.exportBackup(settings)) }
+                            ?: error("امکان نوشتن فایل پشتیبان وجود ندارد.")
+                    }
+                }
+                scanResult = result.fold({ "پشتیبان کارت‌بان با موفقیت ذخیره شد. فایل را در جای امن نگه‌دار." }, { "ذخیره پشتیبان ناموفق بود: ${it.message ?: "خطای فایل"}" })
+            }
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            backupScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            ?: error("امکان خواندن فایل انتخاب‌شده وجود ندارد.")
+                    }
+                }
+                result.onSuccess { pendingBackupRestore = it }
+                    .onFailure { scanResult = "خواندن فایل پشتیبان ناموفق بود: ${it.message ?: "خطای فایل"}" }
+            }
+        }
+    }
     val today = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY,0); set(Calendar.MINUTE,0); set(Calendar.SECOND,0); set(Calendar.MILLISECOND,0) }.timeInMillis
     val tomorrow = Calendar.getInstance().apply { timeInMillis = today; add(Calendar.DAY_OF_MONTH, 1) }.timeInMillis
     val historyStart = PersianCalendar().apply {
@@ -351,6 +380,8 @@ data class ScanResult(val added: Int, val ignored: Int)
         categories = categories, banks = banks, excludedSenders = excludedSenders, discoverSenders = discoverSenders,
         onShareApp = onShareApp,
         onContactSupport = onContactSupport,
+        onExportBackup = { exportBackupLauncher.launch("kartban-backup.json") },
+        onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
         onAddCategory = { settings.addCategory(it); categories = settings.categories() },
         onRemoveCategory = { settings.removeCategory(it); categories = settings.categories() },
         onSaveBank = { sender, name -> settings.saveBank(sender, name); banks = settings.bankMappings() },
@@ -358,6 +389,25 @@ data class ScanResult(val added: Int, val ignored: Int)
         onSetExcluded = { sender, excluded -> settings.setSenderExcluded(sender, excluded); excludedSenders = settings.excludedSenders() },
         onDismiss = { showSettings = false }
     )
+    pendingBackupRestore?.let { raw ->
+        AlertDialog(
+            onDismissRequest = { pendingBackupRestore = null },
+            title = { Text("بازیابی پشتیبان؟") },
+            text = { Text("با تأیید، فهرست هزینه‌ها و تنظیمات فعلی با اطلاعات داخل فایل پشتیبان جایگزین می‌شود. قبل از ادامه، از وضعیت فعلی هم پشتیبان بگیرید.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val result = runCatching { store.importBackup(raw, settings) }
+                    result.onSuccess { count ->
+                        expenses = store.all(); categories = settings.categories(); banks = settings.bankMappings()
+                        excludedSenders = settings.excludedSenders(); onToggleTheme(settings.isDarkTheme())
+                        scanResult = "بازیابی انجام شد؛ $count هزینه و تنظیمات پشتیبان بازیابی شد."
+                    }.onFailure { scanResult = "بازیابی انجام نشد: ${it.message ?: "فایل نامعتبر است"}" }
+                    pendingBackupRestore = null
+                }) { Text("بازیابی و جایگزینی") }
+            },
+            dismissButton = { TextButton(onClick = { pendingBackupRestore = null }) { Text("انصراف") } }
+        )
+    }
     scanResult?.let { msg -> AlertDialog(onDismissRequest = { scanResult = null }, confirmButton = { TextButton(onClick = { scanResult = null }) { Text("باشه") } }, text = { Text(msg) }) }
 }
 
@@ -551,6 +601,8 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
     categories: List<String>, banks: Map<String, String>, excludedSenders: Set<String>, discoverSenders: () -> List<String>,
     onShareApp: () -> Unit,
     onContactSupport: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onAddCategory: (String) -> Unit, onRemoveCategory: (String) -> Unit,
     onSaveBank: (String, String) -> Unit, onRemoveBank: (String) -> Unit, onSetExcluded: (String, Boolean) -> Unit, onDismiss: () -> Unit
 ) {
@@ -584,14 +636,14 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
         onDismissRequest = onDismiss,
         title = { Text("تنظیمات کارت‌بان") },
         text = {
-            Column(Modifier.heightIn(max = 540.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("دسته‌بندی") })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("بانک‌ها") })
-                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("غیربانکی") })
-                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("درباره") })
+            Column(Modifier.fillMaxWidth().heightIn(min = 300.dp, max = 540.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                TabRow(selectedTabIndex = tab) {
+                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("دسته‌ها", fontSize = 11.sp, maxLines = 1) })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("بانکی", fontSize = 11.sp, maxLines = 1) })
+                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("غیربانکی", fontSize = 11.sp, maxLines = 1) })
+                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("درباره", fontSize = 11.sp, maxLines = 1) })
                 }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     when (tab) {
                         0 -> {
                             Text("دسته‌بندی هزینه‌ها", fontWeight = FontWeight.Bold)
@@ -644,8 +696,11 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
                             Text("شناسه بله: mottaghi1355@", style = MaterialTheme.typography.bodyMedium)
                             Text("توجه: هزینه‌ها فعلاً فقط روی همین دستگاه ذخیره می‌شوند. حذف برنامه یا پاک‌کردن داده‌های آن، اطلاعات را پاک می‌کند؛ برای به‌روزرسانی برنامه را حذف نکنید.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             Button(onClick = onShareApp, modifier = Modifier.fillMaxWidth()) { Text("اشتراک‌گذاری کارت‌بان") }
-                            OutlinedButton(onClick = onContactSupport, modifier = Modifier.fillMaxWidth()) { Text("ارتباط برای همکاری و حمایت از توسعه") }
-                            Text("برای فعال‌سازی دریافت حمایت مالی یا فروش اشتراک، ابتدا باید درگاه پرداخت و حساب تسویه متعلق به صاحب برنامه مشخص شود. در این نسخه پرداختی انجام نمی‌شود و هیچ اطلاعات بانکی یا کلید محرمانه‌ای داخل برنامه قرار نگرفته است.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedButton(onClick = onExportBackup, modifier = Modifier.fillMaxWidth()) { Text("تهیه فایل پشتیبان") }
+                            OutlinedButton(onClick = onImportBackup, modifier = Modifier.fillMaxWidth()) { Text("بازیابی از فایل پشتیبان") }
+                            OutlinedButton(onClick = onContactSupport, modifier = Modifier.fillMaxWidth()) { Text("ارتباط با طراح") }
+                            Text("پشتیبان شامل هزینه‌ها و تنظیمات است و به‌صورت فایل JSON روی محل انتخابی شما ذخیره می‌شود. فایل پشتیبان خوانا و حاوی اطلاعات مالی شخصی است؛ آن را فقط در محل امن نگه دارید. بازیابی، اطلاعات فعلی را جایگزین می‌کند.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("برای دریافت حمایت مالی، روش پیشنهادی در شروع یک لینک پرداخت رسمی و اختیاری است؛ پرداخت درون‌برنامه‌ای یا اشتراک در این نسخه فعال نیست.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
