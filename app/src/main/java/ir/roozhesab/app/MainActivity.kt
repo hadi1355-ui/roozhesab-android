@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -191,7 +192,7 @@ data class ScanResult(val added: Int, val ignored: Int)
     var showAdd by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var scanResult by remember { mutableStateOf<String?>(null) }
-    var showMonthly by remember { mutableStateOf(false) }
+    var showReports by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var historyDate by remember {
         mutableLongStateOf(PersianCalendar().apply { timeInMillis = System.currentTimeMillis(); add(PersianCalendar.DAY_OF_MONTH, -1) }.timeInMillis)
@@ -265,11 +266,14 @@ data class ScanResult(val added: Int, val ignored: Int)
                     modifier = Modifier.weight(1.15f).height(42.dp), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
                 ) { Text(if (selectedTab == 0) "بررسی پیامک" else "بررسی این روز", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                 OutlinedButton(
-                    onClick = { selectedTab = if (selectedTab == 0) 1 else 0 }, modifier = Modifier.weight(.85f).height(42.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                ) { Text(if (selectedTab == 0) "تاریخچه" else "امروز", style = MaterialTheme.typography.labelMedium) }
+                    onClick = { selectedTab = if (selectedTab == 0) 1 else 0 }, modifier = Modifier.weight(.82f).height(42.dp), contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)
+                ) { Text(if (selectedTab == 0) "تاریخچه" else "امروز", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                 OutlinedButton(
-                    onClick = { showAdd = true }, modifier = Modifier.weight(1f).height(42.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                ) { Text("＋ افزودن هزینه", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                    onClick = { showReports = true }, modifier = Modifier.weight(.78f).height(42.dp), contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)
+                ) { Text("گزارشات", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                OutlinedButton(
+                    onClick = { showAdd = true }, modifier = Modifier.weight(1f).height(42.dp), contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)
+                ) { Text("＋ افزودن", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
             }
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -301,7 +305,7 @@ data class ScanResult(val added: Int, val ignored: Int)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (selectedTab == 0) "هزینه‌های امروز" else "هزینه‌های روز انتخاب‌شده", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.weight(1f))
-                if (selectedTab == 1) TextButton(onClick = { showMonthly = true }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("گزارش ماهانه") }
+                if (selectedTab == 1) TextButton(onClick = { showReports = true }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("گزارشات و نمودارها") }
             }
             if (visibleExpenses.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -342,13 +346,7 @@ data class ScanResult(val added: Int, val ignored: Int)
         store.update(e.id, amount, category, note); expenses = store.all(); pendingEdit = null
     } }
     pendingDelete?.let { e -> AlertDialog(onDismissRequest = { pendingDelete = null }, title = { Text("حذف هزینه؟") }, confirmButton = { TextButton(onClick = { store.delete(e.id); expenses = store.all(); pendingDelete = null }) { Text("حذف") } }, dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("انصراف") } }) }
-    if (showMonthly) {
-        val monthStart = persianMonthStartMillis()
-        val monthItems = expenses.filter { it.occurredAt >= monthStart }
-        val categorySummary = monthItems.groupBy { it.category }.entries.sortedByDescending { it.value.sumOf(ExpenseStore.Expense::amount) }
-            .joinToString("\n") { (category, list) -> "$category: ${money(list.sumOf { it.amount })}" }
-        AlertDialog(onDismissRequest = { showMonthly = false }, title = { Text("گزارش ماه جاری") }, text = { Text("مجموع هزینه: ${money(monthItems.sumOf { it.amount })}\nتعداد: ${monthItems.size}\n\n${categorySummary.ifBlank { "هزینه‌ای ثبت نشده است." }}\n\nتمام مبالغ به ریال است.") }, confirmButton = { TextButton(onClick = { showMonthly = false }) { Text("بستن") } })
-    }
+    if (showReports) ReportsDialog(expenses = expenses, onDismiss = { showReports = false })
     if (showSettings) SettingsDialog(
         categories = categories, banks = banks, excludedSenders = excludedSenders, discoverSenders = discoverSenders,
         onShareApp = onShareApp,
@@ -361,6 +359,118 @@ data class ScanResult(val added: Int, val ignored: Int)
         onDismiss = { showSettings = false }
     )
     scanResult?.let { msg -> AlertDialog(onDismissRequest = { scanResult = null }, confirmButton = { TextButton(onClick = { scanResult = null }) { Text("باشه") } }, text = { Text(msg) }) }
+}
+
+private data class MonthReportPoint(val label: String, val total: Long, val count: Int)
+
+@Composable private fun ReportsDialog(expenses: List<ExpenseStore.Expense>, onDismiss: () -> Unit) {
+    val now = remember { System.currentTimeMillis() }
+    val monthNames = listOf("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
+    val monthPoints = remember(expenses, now) {
+        (5 downTo 0).map { offset ->
+            val start = PersianCalendar().apply {
+                timeInMillis = now
+                set(PersianCalendar.DAY_OF_MONTH, 1)
+                set(PersianCalendar.HOUR_OF_DAY, 0); set(PersianCalendar.MINUTE, 0)
+                set(PersianCalendar.SECOND, 0); set(PersianCalendar.MILLISECOND, 0)
+                add(PersianCalendar.MONTH, -offset)
+            }
+            val end = PersianCalendar().apply { timeInMillis = start.timeInMillis; add(PersianCalendar.MONTH, 1) }
+            val items = expenses.filter { it.occurredAt >= start.timeInMillis && it.occurredAt < end.timeInMillis }
+            MonthReportPoint(monthNames[start.get(PersianCalendar.MONTH)], items.sumOf { it.amount }, items.size)
+        }
+    }
+    val currentMonthStart = remember(now) {
+        PersianCalendar().apply {
+            timeInMillis = now
+            set(PersianCalendar.DAY_OF_MONTH, 1)
+            set(PersianCalendar.HOUR_OF_DAY, 0); set(PersianCalendar.MINUTE, 0)
+            set(PersianCalendar.SECOND, 0); set(PersianCalendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+    val currentMonthItems = expenses.filter { it.occurredAt >= currentMonthStart && it.occurredAt <= now }
+    val monthTotal = currentMonthItems.sumOf { it.amount }
+    val categoryTotals = currentMonthItems.groupBy { it.category }
+        .mapValues { (_, rows) -> rows.sumOf { it.amount } }
+        .entries.sortedByDescending { it.value }
+    val maxMonth = (monthPoints.maxOfOrNull { it.total } ?: 0L).coerceAtLeast(1L)
+    val dayOfMonth = PersianCalendar().apply { timeInMillis = now }.get(PersianCalendar.DAY_OF_MONTH).coerceAtLeast(1)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("گزارشات و نمودارهای کارت‌بان", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 590.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("خلاصه ماه جاری · تمام مبالغ به ریال", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("مجموع هزینه", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(money(monthTotal), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                    Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("تعداد تراکنش", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            Text("${currentMonthItems.size}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer, style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("روند هزینه در ۶ ماه اخیر", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                        Row(
+                            Modifier.fillMaxWidth().height(150.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            monthPoints.forEach { point ->
+                                Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                                    Text(if (point.total > 0) compactMoney(point.total) else "—", style = MaterialTheme.typography.labelSmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomCenter) {
+                                        val barHeight = if (point.total == 0L) 3.dp else (108f * (point.total.toFloat() / maxMonth.toFloat())).coerceAtLeast(7f).dp
+                                        Box(Modifier.width(22.dp).height(barHeight).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)))
+                                    }
+                                    Text(point.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    Text("${point.count}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Text("عدد زیر هر ستون: تعداد تراکنش‌های آن ماه", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text("سهم دسته‌بندی‌ها در ماه جاری", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                        if (categoryTotals.isEmpty()) {
+                            Text("برای این ماه هنوز هزینه‌ای ثبت نشده است.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            categoryTotals.forEach { (category, value) ->
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(category, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                        val sharePercent = if (monthTotal == 0L) 0 else ((value.toDouble() / monthTotal.toDouble()) * 100.0).toInt()
+                                        Text("${compactMoney(value)} · ${sharePercent}٪", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(9.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))) {
+                                        Box(Modifier.fillMaxWidth((value.toDouble() / monthTotal.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.secondary, RoundedCornerShape(8.dp)))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val average = if (currentMonthItems.isEmpty()) 0L else monthTotal / currentMonthItems.size
+                Text("میانگین هر تراکنش: ${money(average)} ریال", style = MaterialTheme.typography.bodySmall)
+                Text("میانگین هزینه روزانه تا امروز: ${money(monthTotal / dayOfMonth)} ریال", style = MaterialTheme.typography.bodySmall)
+                Text("گزارش‌ها از هزینه‌های ذخیره‌شده در همین دستگاه محاسبه می‌شوند.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } }
+    )
 }
 
 @Composable private fun BrandMark(modifier: Modifier = Modifier) {
@@ -532,6 +642,7 @@ data class ScanResult(val added: Int, val ignored: Int)
                             Text("طراح و توسعه‌دهنده", fontWeight = FontWeight.SemiBold)
                             Text("هادی متقی")
                             Text("شناسه بله: mottaghi1355@", style = MaterialTheme.typography.bodyMedium)
+                            Text("توجه: هزینه‌ها فعلاً فقط روی همین دستگاه ذخیره می‌شوند. حذف برنامه یا پاک‌کردن داده‌های آن، اطلاعات را پاک می‌کند؛ برای به‌روزرسانی برنامه را حذف نکنید.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             Button(onClick = onShareApp, modifier = Modifier.fillMaxWidth()) { Text("اشتراک‌گذاری کارت‌بان") }
                             OutlinedButton(onClick = onContactSupport, modifier = Modifier.fillMaxWidth()) { Text("ارتباط برای همکاری و حمایت از توسعه") }
                             Text("برای فعال‌سازی دریافت حمایت مالی یا فروش اشتراک، ابتدا باید درگاه پرداخت و حساب تسویه متعلق به صاحب برنامه مشخص شود. در این نسخه پرداختی انجام نمی‌شود و هیچ اطلاعات بانکی یا کلید محرمانه‌ای داخل برنامه قرار نگرفته است.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -550,6 +661,12 @@ private fun groupedInput(value: String): String {
     return digits.reversed().chunked(3).joinToString(",").reversed()
 }
 private fun money(v: Long) = String.format(Locale("fa"), "%,d", v)
+private fun compactMoney(v: Long): String = when {
+    v >= 1_000_000_000L -> String.format(Locale("fa"), "%.1fب", v / 1_000_000_000.0)
+    v >= 1_000_000L -> String.format(Locale("fa"), "%.1fم", v / 1_000_000.0)
+    v >= 1_000L -> String.format(Locale("fa"), "%.0fه", v / 1_000.0)
+    else -> money(v)
+}
 
 private fun persianDateTimestamp(yearText: String, monthText: String, dayText: String): Long? {
     val y = SmsExpenseParser.normalizeDigits(yearText).toIntOrNull() ?: return null
