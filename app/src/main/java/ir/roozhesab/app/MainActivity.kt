@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -38,18 +39,47 @@ class MainActivity : ComponentActivity() {
         store = ExpenseStore(this)
         settings = SettingsStore(this)
         setContent {
-            val colors = lightColorScheme(
-                primary = androidx.compose.ui.graphics.Color(0xFF6750A4),
-                onPrimary = androidx.compose.ui.graphics.Color.White,
-                primaryContainer = androidx.compose.ui.graphics.Color(0xFFE9DDFF),
-                onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF24113F),
-                secondary = androidx.compose.ui.graphics.Color(0xFF625B71),
-                background = androidx.compose.ui.graphics.Color(0xFFF8F6FC),
-                surface = androidx.compose.ui.graphics.Color(0xFFFFFBFF),
-                surfaceVariant = androidx.compose.ui.graphics.Color(0xFFF0ECF5),
-                outline = androidx.compose.ui.graphics.Color(0xFFCAC3D4)
+            var darkMode by remember { mutableStateOf(settings.isDarkTheme()) }
+            val colors = if (darkMode) darkColorScheme(
+                primary = Color(0xFF55D6CC),
+                onPrimary = Color(0xFF003733),
+                primaryContainer = Color(0xFF075B56),
+                onPrimaryContainer = Color(0xFFB7F2EC),
+                secondary = Color(0xFF9FCBC6),
+                onSecondary = Color(0xFF073734),
+                background = Color(0xFF101A22),
+                onBackground = Color(0xFFE4EEF2),
+                surface = Color(0xFF182630),
+                onSurface = Color(0xFFE4EEF2),
+                surfaceVariant = Color(0xFF263943),
+                onSurfaceVariant = Color(0xFFB7C9CF),
+                outline = Color(0xFF526B73)
+            ) else lightColorScheme(
+                primary = Color(0xFF183B63),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFDCEAF5),
+                onPrimaryContainer = Color(0xFF102B45),
+                secondary = Color(0xFF087F80),
+                onSecondary = Color.White,
+                secondaryContainer = Color(0xFFC9F1EC),
+                onSecondaryContainer = Color(0xFF073B3B),
+                background = Color(0xFFF4F8FA),
+                onBackground = Color(0xFF172B38),
+                surface = Color(0xFFFFFFFF),
+                onSurface = Color(0xFF172B38),
+                surfaceVariant = Color(0xFFE8F0F3),
+                onSurfaceVariant = Color(0xFF526873),
+                outline = Color(0xFFB8C9D0)
             )
-            MaterialTheme(colorScheme = colors) { ExpenseScreen(store, settings, { mappings -> scanTodaySms(mappings, settings.excludedSenders()) }, ::discoverSmsSenders) }
+            MaterialTheme(colorScheme = colors) {
+                ExpenseScreen(
+                    store, settings,
+                    { mappings -> scanTodaySms(mappings, settings.excludedSenders()) },
+                    ::discoverSmsSenders,
+                    darkMode,
+                    { enabled -> settings.setDarkTheme(enabled); darkMode = enabled }
+                )
+            }
         }
     }
 
@@ -84,7 +114,13 @@ class MainActivity : ComponentActivity() {
 data class ScanResult(val added: Int, val ignored: Int)
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun ExpenseScreen(store: ExpenseStore, settings: SettingsStore, scan: (Map<String, String>) -> ScanResult, discoverSenders: () -> List<String>) {
+@Composable private fun ExpenseScreen(
+    store: ExpenseStore, settings: SettingsStore,
+    scan: (Map<String, String>) -> ScanResult,
+    discoverSenders: () -> List<String>,
+    darkMode: Boolean,
+    onToggleTheme: (Boolean) -> Unit
+) {
     var expenses by remember { mutableStateOf(store.all()) }
     var categories by remember { mutableStateOf(settings.categories()) }
     var banks by remember { mutableStateOf(settings.bankMappings()) }
@@ -136,7 +172,10 @@ data class ScanResult(val added: Int, val ignored: Int)
         topBar = { TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             title = { Column { Text("روزحساب", fontWeight = FontWeight.Bold); Text("مدیریت هزینه‌ها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-            actions = { TextButton(onClick = { showSettings = true }) { Text("تنظیمات") } }
+            actions = {
+                TextButton(onClick = { onToggleTheme(!darkMode) }) { Text(if (darkMode) "روشن" else "تیره") }
+                TextButton(onClick = { showSettings = true }) { Text("تنظیمات") }
+            }
         ) },
         floatingActionButton = { FloatingActionButton(onClick = { showAdd = true }) { Text("+") } }
     ) { padding ->

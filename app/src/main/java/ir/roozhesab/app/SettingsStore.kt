@@ -6,6 +6,13 @@ import android.content.Context
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("roozhesab_settings", Context.MODE_PRIVATE)
 
+    /** User-selected appearance; false=light, true=dark. */
+    fun isDarkTheme(): Boolean = prefs.getBoolean(KEY_DARK_THEME, false)
+
+    fun setDarkTheme(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
+    }
+
     fun categories(): List<String> = (prefs.getStringSet(KEY_CATEGORIES, null)?.toList()
         ?: DEFAULT_CATEGORIES).distinct().sortedWith(compareBy { DEFAULT_CATEGORIES.indexOf(it).let { i -> if (i < 0) 1000 else i } })
 
@@ -47,6 +54,7 @@ class SettingsStore(context: Context) {
     fun removeBank(sender: String) { prefs.edit().remove(BANK_PREFIX + sender).apply() }
 
     companion object {
+        private const val KEY_DARK_THEME = "dark_theme_enabled"
         private const val KEY_CATEGORIES = "expense_categories"
         private const val BANK_PREFIX = "bank_sender_"
         private const val KEY_EXCLUDED_SENDERS = "excluded_sms_senders"
