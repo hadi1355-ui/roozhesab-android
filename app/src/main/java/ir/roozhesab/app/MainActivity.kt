@@ -2,6 +2,7 @@ package ir.roozhesab.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
 import android.os.Bundle
 import android.provider.Telephony
 import androidx.activity.ComponentActivity
@@ -20,6 +21,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -30,6 +33,9 @@ import androidx.core.content.ContextCompat
 import com.ibm.icu.util.PersianCalendar
 import java.util.Calendar
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var store: ExpenseStore
@@ -76,6 +82,8 @@ class MainActivity : ComponentActivity() {
                     store, settings,
                     { from, until, mappings -> scanSmsRange(from, until, mappings) },
                     ::discoverSmsSenders,
+                    ::shareApp,
+                    ::contactForSupport,
                     darkMode,
                     { enabled -> settings.setDarkTheme(enabled); darkMode = enabled }
                 )
@@ -106,13 +114,33 @@ class MainActivity : ComponentActivity() {
         return ScanResult(added, ignored)
     }
 
+    /** Discover only transaction senders seen in the current Persian calendar year.
+     * The date predicate is pushed into the SMS provider query so old inbox history is never loaded. */
     private fun discoverSmsSenders(): List<String> {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return emptyList()
         val mappings = settings.bankMappings()
         val excluded = settings.excludedSenders()
+        val now = System.currentTimeMillis()
+        val currentPersianYear = PersianCalendar().apply { timeInMillis = now }.get(PersianCalendar.YEAR)
+        val yearStart = PersianCalendar().apply {
+            clear()
+            set(PersianCalendar.YEAR, currentPersianYear)
+            set(PersianCalendar.MONTH, 0)
+            set(PersianCalendar.DAY_OF_MONTH, 1)
+            set(PersianCalendar.HOUR_OF_DAY, 0)
+            set(PersianCalendar.MINUTE, 0)
+            set(PersianCalendar.SECOND, 0)
+            set(PersianCalendar.MILLISECOND, 0)
+        }.timeInMillis
         val result = linkedSetOf<String>()
-        contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("address", "body", "date"), null, null, "date DESC")?.use { c ->
-            while (c.moveToNext() && result.size < 300) {
+        contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            arrayOf("address", "body", "date"),
+            "date >= ? AND date <= ?",
+            arrayOf(yearStart.toString(), now.toString()),
+            "date DESC LIMIT 5000"
+        )?.use { c ->
+            while (c.moveToNext() && result.size < 100) {
                 val sender = c.getString(0)?.trim().orEmpty()
                 val body = c.getString(1).orEmpty()
                 val timestamp = c.getLong(2)
@@ -124,6 +152,24 @@ class MainActivity : ComponentActivity() {
         return result.toList()
     }
 
+    private fun shareApp() {
+        val message = "کارت‌بان؛ مدیریت ساده هزینه‌های روزانه و بررسی پیامک‌های تراکنشی.\n\nطراح و توسعه‌دهنده: هادی متقی\nارتباط در بله: mottaghi1355@\n\nبرای دریافت لینک نسخه رسمی کارت‌بان با طراح در ارتباط باشید."
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message)
+        }
+        startActivity(Intent.createChooser(send, "اشتراک‌گذاری کارت‌بان"))
+    }
+
+    private fun contactForSupport() {
+        val message = "سلام هادی متقی، برای همکاری یا حمایت از توسعه برنامه کارت‌بان مایل به ارتباط هستم. لطفاً اطلاعات بیشتر را ارسال کنید."
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message)
+        }
+        startActivity(Intent.createChooser(send, "ارتباط برای همکاری و حمایت"))
+    }
+
 }
 
 data class ScanResult(val added: Int, val ignored: Int)
@@ -133,6 +179,8 @@ data class ScanResult(val added: Int, val ignored: Int)
     store: ExpenseStore, settings: SettingsStore,
     scan: (Long, Long, Map<String, String>) -> ScanResult,
     discoverSenders: () -> List<String>,
+    onShareApp: () -> Unit,
+    onContactSupport: () -> Unit,
     darkMode: Boolean,
     onToggleTheme: (Boolean) -> Unit
 ) {
@@ -194,7 +242,7 @@ data class ScanResult(val added: Int, val ignored: Int)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         BrandMark(Modifier.size(34.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                            Text("روزحساب", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Text("کارت‌بان", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                             Text("مدیریت هزینه‌های شخصی", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -303,6 +351,8 @@ data class ScanResult(val added: Int, val ignored: Int)
     }
     if (showSettings) SettingsDialog(
         categories = categories, banks = banks, excludedSenders = excludedSenders, discoverSenders = discoverSenders,
+        onShareApp = onShareApp,
+        onContactSupport = onContactSupport,
         onAddCategory = { settings.addCategory(it); categories = settings.categories() },
         onRemoveCategory = { settings.removeCategory(it); categories = settings.categories() },
         onSaveBank = { sender, name -> settings.saveBank(sender, name); banks = settings.bankMappings() },
@@ -315,11 +365,12 @@ data class ScanResult(val added: Int, val ignored: Int)
 
 @Composable private fun BrandMark(modifier: Modifier = Modifier) {
     Surface(modifier = modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primary) {
-        Box(contentAlignment = Alignment.Center) {
-            Text("ر", color = MaterialTheme.colorScheme.onPrimary, fontSize = 23.sp, fontWeight = FontWeight.Black)
-            Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(7.dp), contentAlignment = Alignment.Center) {
-                Surface(Modifier.size(7.dp), shape = RoundedCornerShape(50), color = Color(0xFF55D6CC)) {}
-            }
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
+            Image(
+                painter = painterResource(id = ir.roozhesab.app.R.drawable.ic_cardban_terminal),
+                contentDescription = "نشان کارت‌بان؛ کارت‌خوان",
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -388,6 +439,8 @@ data class ScanResult(val added: Int, val ignored: Int)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun SettingsDialog(
     categories: List<String>, banks: Map<String, String>, excludedSenders: Set<String>, discoverSenders: () -> List<String>,
+    onShareApp: () -> Unit,
+    onContactSupport: () -> Unit,
     onAddCategory: (String) -> Unit, onRemoveCategory: (String) -> Unit,
     onSaveBank: (String, String) -> Unit, onRemoveBank: (String) -> Unit, onSetExcluded: (String, Boolean) -> Unit, onDismiss: () -> Unit
 ) {
@@ -398,15 +451,35 @@ data class ScanResult(val added: Int, val ignored: Int)
     var bankName by remember { mutableStateOf("") }
     var senderExpanded by remember { mutableStateOf(false) }
     var manualExcludedSender by remember { mutableStateOf("") }
+    var loadingSenders by remember { mutableStateOf(false) }
+    var senderLoadError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun refreshSenders() {
+        if (loadingSenders) return
+        loadingSenders = true
+        senderLoadError = null
+        scope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) { discoverSenders().distinct().sorted() }
+                senders = found
+                if (selectedSender.isBlank()) selectedSender = found.firstOrNull().orEmpty()
+            } catch (_: Exception) {
+                senderLoadError = "خواندن پیامک‌ها ناموفق بود؛ مجوز پیامک و فضای خالی دستگاه را بررسی کنید."
+            } finally {
+                loadingSenders = false
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("تنظیمات روزحساب") },
+        title = { Text("تنظیمات کارت‌بان") },
         text = {
             Column(Modifier.heightIn(max = 540.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("دسته‌بندی") })
                     Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("بانک‌ها") })
                     Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("غیربانکی") })
+                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("درباره") })
                 }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     when (tab) {
@@ -420,8 +493,9 @@ data class ScanResult(val added: Int, val ignored: Int)
                         }
                         1 -> {
                             Text("سرشماره‌های بانکی", fontWeight = FontWeight.Bold)
-                            Text("فقط فرستنده‌هایی که پیامک برداشت قابل‌شناسایی دارند در فهرست کشف‌شده نمایش داده می‌شوند.", style = MaterialTheme.typography.bodySmall)
-                            OutlinedButton(onClick = { senders = discoverSenders().distinct().sorted(); if (selectedSender.isBlank()) selectedSender = senders.firstOrNull().orEmpty() }, modifier = Modifier.fillMaxWidth()) { Text("بارگذاری سرشماره‌های تراکنشی") }
+                            Text("فقط سرشماره‌های دارای پیامک تراکنشی از ابتدای سال جاری شمسی بررسی می‌شوند؛ حداکثر ۵۰۰۰ پیامک و ۱۰۰ سرشماره برای جلوگیری از کندی گوشی.", style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = { refreshSenders() }, enabled = !loadingSenders, modifier = Modifier.fillMaxWidth()) { Text(if (loadingSenders) "در حال بررسی پیامک‌های سال جاری…" else "بارگذاری سرشماره‌های تراکنشی") }
+                            senderLoadError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                             Text(if (senders.isEmpty()) "هنوز سرشماره تراکنشی پیدا نشده است؛ مجوز پیامک و وجود پیامک برداشت را بررسی کنید." else "${senders.size} سرشماره دارای تراکنش پیدا شد.", style = MaterialTheme.typography.bodySmall)
                             OutlinedTextField(selectedSender, { selectedSender = it }, label = { Text("سرشماره (قابل ورود دستی)") }, singleLine = true)
                             if (senders.isNotEmpty()) {
@@ -434,10 +508,10 @@ data class ScanResult(val added: Int, val ignored: Int)
                             Button(onClick = { onSaveBank(selectedSender, bankName); bankName = "" }, enabled = selectedSender.isNotBlank() && bankName.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("ذخیره سرشماره بانکی") }
                             banks.forEach { (sender, name) -> Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(name); Text(sender, style = MaterialTheme.typography.bodySmall) }; TextButton(onClick = { onRemoveBank(sender) }) { Text("حذف") } } }
                         }
-                        else -> {
+                        2 -> {
                             Text("سرشماره‌های غیر بانکی", fontWeight = FontWeight.Bold)
-                            Text("میلی، کیف‌پول‌ها و فرستنده‌های اطلاع‌رسانی را اینجا علامت بزنید تا پیامک‌هایشان در اسکن هزینه نادیده گرفته شود.", style = MaterialTheme.typography.bodySmall)
-                            OutlinedButton(onClick = { senders = discoverSenders().distinct().sorted() }, modifier = Modifier.fillMaxWidth()) { Text("به‌روزرسانی فهرست تراکنشی‌ها") }
+                            Text("فهرست کشف‌شده فقط تراکنش‌های سال جاری شمسی را در بر می‌گیرد. میلی، کیف‌پول‌ها و فرستنده‌های اطلاع‌رسانی را اینجا علامت بزنید تا پیامک‌هایشان در اسکن هزینه نادیده گرفته شود.", style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = { refreshSenders() }, enabled = !loadingSenders, modifier = Modifier.fillMaxWidth()) { Text(if (loadingSenders) "در حال بررسی…" else "به‌روزرسانی فهرست تراکنش‌های سال جاری") }
                             OutlinedTextField(manualExcludedSender, { manualExcludedSender = it }, label = { Text("افزودن دستی سرشماره") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             Button(onClick = { onSetExcluded(manualExcludedSender.trim(), true); manualExcludedSender = "" }, enabled = manualExcludedSender.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("افزودن به غیربانکی‌ها") }
                             val knownSenders = (senders + banks.keys + excludedSenders).distinct().sorted()
@@ -450,6 +524,17 @@ data class ScanResult(val added: Int, val ignored: Int)
                                 }
                             }
                             Text("این انتخاب از اسکن بعدی اعمال می‌شود و هزینه‌های قبلی را خودکار حذف نمی‌کند.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        else -> {
+                            Text("کارت‌بان", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("مدیریت هزینه‌های شخصی با تمرکز بر پیامک‌های تراکنشی بانک‌ها.", style = MaterialTheme.typography.bodyMedium)
+                            HorizontalDivider()
+                            Text("طراح و توسعه‌دهنده", fontWeight = FontWeight.SemiBold)
+                            Text("هادی متقی")
+                            Text("شناسه بله: mottaghi1355@", style = MaterialTheme.typography.bodyMedium)
+                            Button(onClick = onShareApp, modifier = Modifier.fillMaxWidth()) { Text("اشتراک‌گذاری کارت‌بان") }
+                            OutlinedButton(onClick = onContactSupport, modifier = Modifier.fillMaxWidth()) { Text("ارتباط برای همکاری و حمایت از توسعه") }
+                            Text("برای فعال‌سازی دریافت حمایت مالی یا فروش اشتراک، ابتدا باید درگاه پرداخت و حساب تسویه متعلق به صاحب برنامه مشخص شود. در این نسخه پرداختی انجام نمی‌شود و هیچ اطلاعات بانکی یا کلید محرمانه‌ای داخل برنامه قرار نگرفته است.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
