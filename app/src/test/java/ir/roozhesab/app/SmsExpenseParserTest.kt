@@ -178,3 +178,16 @@ class SmsExpenseParserTest {
         assertEquals(14, result.persianDate.hour)
     }
 }
+
+
+    @Test fun rejectsImpossiblePersianCalendarDate() {
+        val result = SmsExpenseParser.parseDebit(
+            "200030",
+            "برداشت 120,000\\n1405/12/31-19:49",
+            1764950000000L
+        )
+        assertNotNull(result)
+        assertNull(result!!.persianDate)
+    }
+
+    

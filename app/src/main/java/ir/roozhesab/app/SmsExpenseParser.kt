@@ -150,15 +150,29 @@ object SmsExpenseParser {
         val hour = match.groupValues[4].takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
         val minute = match.groupValues[5].takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
         val second = match.groupValues[6].takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
-        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
-        if (year != null) {
-            val maxDay = when (month) {
-                1, 2, 3, 4, 5, 6 -> 31
-                7, 8, 9, 10, 11 -> 30
-                else -> 30
+        if (month !in 1..12 || day !in 1..31 ||
+            hour !in 0..23 || minute !in 0..59 || second !in 0..59
+        ) return null
+
+        // Validate against the actual Persian calendar (including Esfand leap years).
+        // A missing year uses the SMS receipt year only for validation; the returned
+        // date keeps year=null so the caller can apply its existing fallback behavior.
+        val validationYear = year ?: PersianCalendar().get(PersianCalendar.YEAR)
+        val validDate = runCatching {
+            PersianCalendar().apply {
+                isLenient = false
+                clear()
+                set(PersianCalendar.YEAR, validationYear)
+                set(PersianCalendar.MONTH, month - 1)
+                set(PersianCalendar.DAY_OF_MONTH, day)
+                set(PersianCalendar.HOUR_OF_DAY, hour)
+                set(PersianCalendar.MINUTE, minute)
+                set(PersianCalendar.SECOND, second)
+                timeInMillis // Force strict calendar validation.
             }
-            if (day > maxDay) return null
-        }
+        }.isSuccess
+        if (!validDate) return null
+
         return PersianDateParts(year, month, day, hour, minute, second)
     }
 }

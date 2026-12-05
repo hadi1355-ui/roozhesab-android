@@ -30,6 +30,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -82,7 +83,13 @@ class MainActivity : ComponentActivity() {
                 onSurfaceVariant = Color(0xFF526873),
                 outline = Color(0xFFB8C9D0)
             )
-            CompositionLocalProvider(LocalDensity provides LocalDensity.current.copy(fontScale = fontScale)) {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = baseDensity.density,
+                    fontScale = fontScale
+                )
+            ) {
             MaterialTheme(colorScheme = colors) {
                 ExpenseScreen(
                     store, settings,
