@@ -2,6 +2,7 @@ package ir.roozhesab.app
 
 import java.security.MessageDigest
 import java.util.Locale
+import com.ibm.icu.util.PersianCalendar
 
 /** Parses bank debit alerts. Any explicitly signed negative amount is retained for user review,
  * including transfer-labelled messages such as Bank Melli's "انتقال:511,000-" format. */
@@ -21,7 +22,7 @@ object SmsExpenseParser {
     private val amountToken = Regex("(?<![0-9])([0-9][0-9,٬،]{2,})")
     private val leadingNegative = Regex("(?<![0-9])[-−﹣－]\\s*([0-9][0-9,٬، ]*[0-9]|[0-9]{4,})(?![0-9])")
     private val trailingNegative = Regex("(?<![0-9])([0-9][0-9,٬، ]*[0-9]|[0-9]{4,})\\s*[-−﹣－](?![0-9])")
-    private val datePattern = Regex("(?<![0-9])(?:(\\d{4})/)?(\\d{1,2})/(\\d{1,2})(?:[-_ T\\r\\n]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?")
+    private val datePattern = Regex("(?<![0-9])(?:(\\d{2}|\\d{4})/)?(\\d{1,2})/(\\d{1,2})(?:[-_ T\\r\\n]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?")
     private val bankMarker = "10.6461472.1"
     private val debitWord = Regex("برداشت|خرید|پرداخت قبض|پرداخت قسط|کارمزد")
     private val otpWords = listOf("رمز پویا", "رمز یکبار مصرف", "کد تایید", "کد تأیید", "رمز:", "رمز :")
@@ -97,16 +98,6 @@ object SmsExpenseParser {
     }
 
     private fun findExplicitPositiveDebitAmount(text: String): Long? {
-        // Some bank transaction alerts describe a completed payment without a minus sign,
-        // e.g. "پرداخت شما ... به مبلغ 341000 ... با موفقیت انجام شد". Accept this
-        // narrowly-defined success wording; do not accept generic "پرداخت مبلغ" notices.
-        val successfulPayment = Regex("پرداخت\\s+شما.*به\\s+مبلغ.*با\\s+موفقیت\\s+انجام\\s+شد", RegexOption.DOT_MATCHES_ALL)
-        if (successfulPayment.containsMatchIn(text)) {
-            val afterAmountWord = text.substringAfter("مبلغ", "")
-            val raw = amountToken.find(afterAmountWord)?.groupValues?.get(1)
-            raw?.replace(",", "")?.replace(" ", "")?.toLongOrNull()?.let { if (it > 0) return it }
-        }
-
         for (line in text.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.contains("مانده") || !debitWord.containsMatchIn(trimmed)) continue
@@ -152,13 +143,22 @@ object SmsExpenseParser {
 
     private fun parsePersianDate(text: String): PersianDateParts? {
         val match = datePattern.find(text) ?: return null
-        val year = match.groupValues[1].takeIf { it.isNotBlank() }?.toIntOrNull()
+        val rawYear = match.groupValues[1].takeIf { it.isNotBlank() }?.toIntOrNull()
+        val year = rawYear?.let { if (it < 100) 1400 + it else it }
         val month = match.groupValues[2].toIntOrNull() ?: return null
         val day = match.groupValues[3].toIntOrNull() ?: return null
         val hour = match.groupValues[4].takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
         val minute = match.groupValues[5].takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
         val second = match.groupValues[6].takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
         if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+        if (year != null) {
+            val maxDay = when (month) {
+                1, 2, 3, 4, 5, 6 -> 31
+                7, 8, 9, 10, 11 -> 30
+                else -> 30
+            }
+            if (day > maxDay) return null
+        }
         return PersianDateParts(year, month, day, hour, minute, second)
     }
 }

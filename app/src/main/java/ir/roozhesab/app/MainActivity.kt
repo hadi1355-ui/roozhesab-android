@@ -3,6 +3,7 @@ package ir.roozhesab.app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Telephony
 import androidx.activity.ComponentActivity
@@ -30,6 +31,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.core.content.ContextCompat
 import com.ibm.icu.util.PersianCalendar
 import java.util.Calendar
@@ -47,6 +50,7 @@ class MainActivity : ComponentActivity() {
         settings = SettingsStore(this)
         setContent {
             var darkMode by remember { mutableStateOf(settings.isDarkTheme()) }
+            var fontScale by remember { mutableFloatStateOf(settings.fontScale()) }
             val colors = if (darkMode) darkColorScheme(
                 primary = Color(0xFF55D6CC),
                 onPrimary = Color(0xFF003733),
@@ -78,6 +82,7 @@ class MainActivity : ComponentActivity() {
                 onSurfaceVariant = Color(0xFF526873),
                 outline = Color(0xFFB8C9D0)
             )
+            CompositionLocalProvider(LocalDensity provides LocalDensity.current.copy(fontScale = fontScale)) {
             MaterialTheme(colorScheme = colors) {
                 ExpenseScreen(
                     store, settings,
@@ -85,12 +90,18 @@ class MainActivity : ComponentActivity() {
                     ::discoverSmsSenders,
                     ::shareApp,
                     ::contactForSupport,
+                    ::openDonation,
+                    fontScale,
+                    { value -> settings.setFontScale(value); fontScale = settings.fontScale() },
                     darkMode,
                     { enabled -> settings.setDarkTheme(enabled); darkMode = enabled }
                 )
             }
+            }
         }
     }
+
+    private fun openDonation() { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.coffeete.ir/hadi1355?type=Donate"))) }
 
     private fun scanSmsRange(from: Long, until: Long, bankMappings: Map<String, String>): ScanResult {
         val excluded = settings.excludedSenders()
@@ -182,6 +193,9 @@ data class ScanResult(val added: Int, val ignored: Int)
     discoverSenders: () -> List<String>,
     onShareApp: () -> Unit,
     onContactSupport: () -> Unit,
+    onDonation: () -> Unit,
+    fontScale: Float,
+    onFontScale: (Float) -> Unit,
     darkMode: Boolean,
     onToggleTheme: (Boolean) -> Unit
 ) {
@@ -380,6 +394,7 @@ data class ScanResult(val added: Int, val ignored: Int)
         categories = categories, banks = banks, excludedSenders = excludedSenders, discoverSenders = discoverSenders,
         onShareApp = onShareApp,
         onContactSupport = onContactSupport,
+        fontScale = fontScale, onFontScale = onFontScale, onDonation = onDonation,
         onExportBackup = { exportBackupLauncher.launch("kartban-backup.json") },
         onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
         onAddCategory = { settings.addCategory(it); categories = settings.categories() },
@@ -415,6 +430,8 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
 
 @Composable private fun ReportsDialog(expenses: List<ExpenseStore.Expense>, onDismiss: () -> Unit) {
     val now = remember { System.currentTimeMillis() }
+    var selectedMonthOffset by remember { mutableIntStateOf(0) }
+    val selectedMonthCalendar = remember(selectedMonthOffset) { PersianCalendar().apply { timeInMillis = now; set(PersianCalendar.DAY_OF_MONTH, 1); add(PersianCalendar.MONTH, -selectedMonthOffset) } }
     val monthNames = listOf("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
     val monthPoints = remember(expenses, now) {
         (5 downTo 0).map { offset ->
@@ -430,15 +447,9 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
             MonthReportPoint(monthNames[start.get(PersianCalendar.MONTH)], items.sumOf { it.amount }, items.size)
         }
     }
-    val currentMonthStart = remember(now) {
-        PersianCalendar().apply {
-            timeInMillis = now
-            set(PersianCalendar.DAY_OF_MONTH, 1)
-            set(PersianCalendar.HOUR_OF_DAY, 0); set(PersianCalendar.MINUTE, 0)
-            set(PersianCalendar.SECOND, 0); set(PersianCalendar.MILLISECOND, 0)
-        }.timeInMillis
-    }
-    val currentMonthItems = expenses.filter { it.occurredAt >= currentMonthStart && it.occurredAt <= now }
+    val currentMonthStart = selectedMonthCalendar.timeInMillis
+    val selectedMonthEnd = PersianCalendar().apply { timeInMillis = currentMonthStart; add(PersianCalendar.MONTH, 1) }.timeInMillis
+    val currentMonthItems = expenses.filter { it.occurredAt >= currentMonthStart && it.occurredAt < selectedMonthEnd }
     val monthTotal = currentMonthItems.sumOf { it.amount }
     val categoryTotals = currentMonthItems.groupBy { it.category }
         .mapValues { (_, rows) -> rows.sumOf { it.amount } }
@@ -454,7 +465,12 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
                 Modifier.fillMaxWidth().heightIn(max = 590.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("خلاصه ماه جاری · تمام مبالغ به ریال", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { selectedMonthOffset = (selectedMonthOffset + 1).coerceAtMost(120) }) { Text("ماه قبل") }
+                    Text("${monthNames[selectedMonthCalendar.get(PersianCalendar.MONTH)]} ${selectedMonthCalendar.get(PersianCalendar.YEAR)}", fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { selectedMonthOffset = (selectedMonthOffset - 1).coerceAtLeast(0) }, enabled = selectedMonthOffset > 0) { Text("ماه بعد") }
+                }
+                Text("گزارش ماه انتخاب‌شده · تمام مبالغ به ریال", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Card(Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -494,7 +510,7 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
                 }
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Text("سهم دسته‌بندی‌ها در ماه جاری", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                        Text("سهم دسته‌بندی‌ها در ماه انتخاب‌شده", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                         if (categoryTotals.isEmpty()) {
                             Text("برای این ماه هنوز هزینه‌ای ثبت نشده است.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
@@ -515,7 +531,7 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
                 }
                 val average = if (currentMonthItems.isEmpty()) 0L else monthTotal / currentMonthItems.size
                 Text("میانگین هر تراکنش: ${money(average)} ریال", style = MaterialTheme.typography.bodySmall)
-                Text("میانگین هزینه روزانه تا امروز: ${money(monthTotal / dayOfMonth)} ریال", style = MaterialTheme.typography.bodySmall)
+                Text("میانگین هزینه روزانه: ${money(monthTotal / (if (selectedMonthOffset == 0) dayOfMonth else selectedMonthCalendar.getActualMaximum(PersianCalendar.DAY_OF_MONTH)))} ریال", style = MaterialTheme.typography.bodySmall)
                 Text("گزارش‌ها از هزینه‌های ذخیره‌شده در همین دستگاه محاسبه می‌شوند.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
@@ -601,6 +617,7 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
     categories: List<String>, banks: Map<String, String>, excludedSenders: Set<String>, discoverSenders: () -> List<String>,
     onShareApp: () -> Unit,
     onContactSupport: () -> Unit,
+    onDonation: () -> Unit, fontScale: Float, onFontScale: (Float) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onAddCategory: (String) -> Unit, onRemoveCategory: (String) -> Unit,
@@ -698,9 +715,17 @@ private data class MonthReportPoint(val label: String, val total: Long, val coun
                             Button(onClick = onShareApp, modifier = Modifier.fillMaxWidth()) { Text("اشتراک‌گذاری کارت‌بان") }
                             OutlinedButton(onClick = onExportBackup, modifier = Modifier.fillMaxWidth()) { Text("تهیه فایل پشتیبان") }
                             OutlinedButton(onClick = onImportBackup, modifier = Modifier.fillMaxWidth()) { Text("بازیابی از فایل پشتیبان") }
+                            Button(onClick = onDonation, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color.White)) { Text("☕  برای من یک قهوه بخر") }
+                            Text("اگر کارت‌بان برای شما مفید بوده است، می‌توانید در صورت تمایل با هر مبلغی از آن حمایت کنید. این حمایت کاملاً اختیاری است و استفاده از تمام امکانات برنامه رایگان خواهد ماند. از همراهی شما سپاسگزاریم.", style = MaterialTheme.typography.bodySmall)
                             OutlinedButton(onClick = onContactSupport, modifier = Modifier.fillMaxWidth()) { Text("ارتباط با طراح") }
+                            Text("اندازه نوشته‌ها", fontWeight = FontWeight.SemiBold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0.9f to "کوچک", 1.0f to "معمولی", 1.1f to "بزرگ", 1.2f to "خیلی بزرگ").forEach { (scale, label) ->
+                                    FilterChip(selected = kotlin.math.abs(fontScale - scale) < 0.01f, onClick = { onFontScale(scale) }, label = { Text(label, fontSize = 10.sp) })
+                                }
+                            }
                             Text("پشتیبان شامل هزینه‌ها و تنظیمات است و به‌صورت فایل JSON روی محل انتخابی شما ذخیره می‌شود. فایل پشتیبان خوانا و حاوی اطلاعات مالی شخصی است؛ آن را فقط در محل امن نگه دارید. بازیابی، اطلاعات فعلی را جایگزین می‌کند.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("برای دریافت حمایت مالی، روش پیشنهادی در شروع یک لینک پرداخت رسمی و اختیاری است؛ پرداخت درون‌برنامه‌ای یا اشتراک در این نسخه فعال نیست.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("حمایت مالی کاملاً اختیاری است و هیچ قابلیت پولی یا اشتراک اجباری در کارت‌بان وجود ندارد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

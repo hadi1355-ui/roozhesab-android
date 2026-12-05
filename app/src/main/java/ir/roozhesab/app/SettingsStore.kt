@@ -14,6 +14,8 @@ class SettingsStore(context: Context) {
     fun setDarkTheme(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
     }
+    fun fontScale(): Float = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.9f, 1.2f)
+    fun setFontScale(value: Float) { prefs.edit().putFloat(KEY_FONT_SCALE, value.coerceIn(0.9f, 1.2f)).apply() }
 
     fun categories(): List<String> = (prefs.getStringSet(KEY_CATEGORIES, null)?.toList()
         ?: DEFAULT_CATEGORIES).distinct().sortedWith(compareBy { DEFAULT_CATEGORIES.indexOf(it).let { i -> if (i < 0) 1000 else i } })
@@ -58,6 +60,7 @@ class SettingsStore(context: Context) {
 
     fun toBackupJson(): JSONObject = JSONObject().apply {
         put("darkTheme", isDarkTheme())
+        put("fontScale", fontScale())
         put("categories", JSONArray(categories()))
         val bankJson = JSONObject()
         bankMappings().forEach { (sender, name) -> bankJson.put(sender, name) }
@@ -75,6 +78,7 @@ class SettingsStore(context: Context) {
         } ?: emptySet()
         val editor = prefs.edit().clear()
             .putBoolean(KEY_DARK_THEME, json.optBoolean("darkTheme", false))
+            .putFloat(KEY_FONT_SCALE, json.optDouble("fontScale", 1.0).toFloat().coerceIn(0.9f, 1.2f))
             .putStringSet(KEY_CATEGORIES, restoredCategories)
             .putStringSet(KEY_EXCLUDED_SENDERS, restoredExcluded)
         if (restoredBanks != null) {
@@ -88,6 +92,7 @@ class SettingsStore(context: Context) {
 
     companion object {
         private const val KEY_DARK_THEME = "dark_theme_enabled"
+        private const val KEY_FONT_SCALE = "font_scale"
         private const val KEY_CATEGORIES = "expense_categories"
         private const val BANK_PREFIX = "bank_sender_"
         private const val KEY_EXCLUDED_SENDERS = "excluded_sms_senders"

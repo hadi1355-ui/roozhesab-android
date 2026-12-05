@@ -158,4 +158,23 @@ class SmsExpenseParserTest {
         )
         org.junit.Assert.assertNull(parsed)
     }
+
+    @Test fun parsesBankMellatShortPersianYearAndHyphenTime() {
+        val result = SmsExpenseParser.parseDebit("200030", "حساب4426412448\nبرداشت3,900,000\nمانده137,582,582\n05/09/13-19:49", 1764950000000L)
+        assertNotNull(result)
+        assertEquals(3900000L, result!!.amount)
+        assertEquals(1405, result.persianDate!!.year)
+        assertEquals(9, result.persianDate.month)
+        assertEquals(13, result.persianDate.day)
+        assertEquals(19, result.persianDate.hour)
+        assertEquals(49, result.persianDate.minute)
+    }
+
+    @Test fun stillParsesDateWithoutYear() {
+        val result = SmsExpenseParser.parseDebit("sender", "برداشت 120,000\n09/08_14:35", 1764950000000L)
+        assertNotNull(result)
+        assertEquals(9, result!!.persianDate!!.month)
+        assertEquals(8, result.persianDate.day)
+        assertEquals(14, result.persianDate.hour)
+    }
 }

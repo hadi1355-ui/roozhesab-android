@@ -2,29 +2,21 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Clearly visible payment card entering the reader -->
-    <path android:fillColor="#55D6CC"
-        android:pathData="M9,12h42c3.3,0 6,2.7 6,6v17c0,3.3 -2.7,6 -6,6h-42c-3.3,0 -6,-2.7 -6,-6v-17c0,-3.3 2.7,-6 6,-6z" />
-    <path android:fillColor="#183B63"
-        android:pathData="M12,20h42v5h-42z" />
-    <path android:fillColor="#F5C45E"
-        android:pathData="M13,28h10v9h-10z" />
-    <path android:fillColor="#00000000" android:strokeColor="#183B63" android:strokeWidth="1.5"
-        android:pathData="M18,28v9M13,32.5h10" />
-    <!-- Main handheld POS terminal body -->
+    <!-- Oversized, unmistakable POS terminal silhouette -->
     <path android:fillColor="#FFFFFF"
-        android:pathData="M35,25h39c6.1,0 11,4.9 11,11v55c0,6.1 -4.9,11 -11,11h-39c-6.1,0 -11,-4.9 -11,-11v-55c0,-6.1 4.9,-11 11,-11z" />
-    <path android:fillColor="#183B63"
-        android:pathData="M35,30h39c3.3,0 6,2.7 6,6v3h-51v-3c0,-3.3 2.7,-6 6,-6z" />
-    <!-- Bright, unmistakable display -->
+        android:pathData="M31,19h46c7.2,0 13,5.8 13,13v57c0,7.2 -5.8,13 -13,13h-46c-7.2,0 -13,-5.8 -13,-13v-57c0,-7.2 5.8,-13 13,-13z" />
     <path android:fillColor="#55D6CC"
-        android:pathData="M31,43h47v20h-47z" />
+        android:pathData="M28,34h52v25h-52z" />
     <path android:fillColor="#183B63"
-        android:pathData="M37,48h35v3h-35zM37,55h22v3h-22z" />
-    <!-- Card slot -->
+        android:pathData="M35,41h38v5h-38zM35,50h24v4h-24z" />
+    <!-- Card clearly entering the reader slot -->
+    <path android:fillColor="#F59E0B"
+        android:pathData="M8,8h47c4.4,0 8,3.6 8,8v15h-55c-4.4,0 -8,-3.6 -8,-8v-7c0,-4.4 3.6,-8 8,-8z" />
     <path android:fillColor="#183B63"
-        android:pathData="M31,67h47v5h-47z" />
-    <!-- High contrast keypad -->
+        android:pathData="M2,17h61v6h-61z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M13,26h18v12h-18z" />
+    <!-- Strong keypad dots -->
     <path android:fillColor="#183B63"
-        android:pathData="M36,80a3.7,3.7 0,1 0,7.4 0a3.7,3.7 0,1 0,-7.4 0M50,80a3.7,3.7 0,1 0,7.4 0a3.7,3.7 0,1 0,-7.4 0M64,80a3.7,3.7 0,1 0,7.4 0a3.7,3.7 0,1 0,-7.4 0M36,91a3.7,3.7 0,1 0,7.4 0a3.7,3.7 0,1 0,-7.4 0M50,91a3.7,3.7 0,1 0,7.4 0a3.7,3.7 0,1 0,-7.4 0M64,91a3.7,3.7 0,1 0,7.4 0a3.7,3.7 0,1 0,-7.4 0" />
+        android:pathData="M32,69a4,4 0,1 0,8 0a4,4 0,1 0,-8 0M49,69a4,4 0,1 0,8 0a4,4 0,1 0,-8 0M66,69a4,4 0,1 0,8 0a4,4 0,1 0,-8 0M32,84a4,4 0,1 0,8 0a4,4 0,1 0,-8 0M49,84a4,4 0,1 0,8 0a4,4 0,1 0,-8 0M66,84a4,4 0,1 0,8 0a4,4 0,1 0,-8 0" />
 </vector>
